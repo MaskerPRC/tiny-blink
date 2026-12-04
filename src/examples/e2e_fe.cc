@@ -500,6 +500,27 @@ E2E_TEST(remote_debugging) {
   job2.expr = "document.title";
   CHECK(RunWs(&job2), "second websocket session");
   CHECK(job2.response.find("\"value\":\"remote\"") != std::string::npos, "remote client reads the document title");
+
+  /* An answer above 64 KB travels in a frame with a 64-bit length. On a 32-bit
+   * build that header was built by shifting a 32-bit size_t (undefined for
+   * shifts of 32..56): it announced ~2^48 bytes, the client waited forever and
+   * the session was dead from then on - every big DevTools answer (a
+   * screenshot, a script's source) went missing on x86. */
+  WsJob big;
+  big.port = port;
+  big.path = target_path;
+  big.expr = "new Array(70000).join('x')";
+  CHECK(RunWs(&big), "websocket delivers an answer larger than 64 KB");
+  CHECK(big.response.size() > 69990 &&
+            big.response.find("\"value\":\"xxxxxxxxxx") != std::string::npos,
+        "the long answer arrived whole");
+  /* the session is still usable afterwards */
+  WsJob after;
+  after.port = port;
+  after.path = target_path;
+  after.expr = "6*7";
+  CHECK(RunWs(&after) && after.response.find("\"value\":42") != std::string::npos,
+        "remote client still answers after a large frame");
   /* a wrong target id is refused */
   WsJob bad;
   bad.port = port;

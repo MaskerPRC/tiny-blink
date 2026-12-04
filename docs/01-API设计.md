@@ -291,10 +291,10 @@ Node 绑定：`new tiny.Window({ frameless, transparent })`、`win.onClosing(fn)
 页面的 `window.close()` 不问）。`closing` 回调要同步拿到答案，所以它和 CDP 报文一样在内核调用里直接派发，不走事件队列。
 
 **验证**：`tiny_e2e` 新增 `window_layer`（样式、几何、窗口将呈现的那一帧的透明度、关闭否决、`window.close()` 不否决、
-v0.3 的 delegate 不被询问、默认窗口不变、宿主 tick 后窗口失效）—— C++ E2E 34 测试 / 689 项、Node 包 25 项全绿。
+v0.3 的 delegate 不被询问、默认窗口不变、宿主 tick 后窗口失效）—— C++ E2E 34 测试 / 692 项、Node 包 25 项全绿。
 真实上屏的透明效果靠「内核自己开的不透明背景窗 + 叠在上面的圆角窗」截图确认（docs/00 #64）。
 
 **x86 构建**（给必须是 32 位的宿主，NSIS 插件就是）：`source tools/env.sh && gn_x86 && ninja -C "$CR/out/x86" -j12 tiny_full tiny_hello_full tiny_e2e`，
 打包 `tools/package.py <out> --arch x86 --preset gui`。同树同补丁同源码，只多一个 out 目录；首次全量 9764 步 / 18 分钟
-（i9-14900KF，-j12）一次通过；C++ E2E 在 x86 上与 x64 逐项一致（34 测试 / 689 项）。`tiny_full.dll` x86 **22.0 MB**（x64 30.4 MB），
+（i9-14900KF，-j12）一次通过；C++ E2E 在 x86 上与 x64 逐项一致（34 测试 / 692 项）。`tiny_full.dll` x86 **22.0 MB**（x64 30.4 MB），
 Node 绑定仍然只有 x64。

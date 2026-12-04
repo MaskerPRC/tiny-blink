@@ -150,9 +150,16 @@ void AppendFrame(std::string* out, int opcode, const char* payload, size_t len) 
     header.push_back(static_cast<char>((len >> 8) & 0xFF));
     header.push_back(static_cast<char>(len & 0xFF));
   } else {
+    /* 64-bit length: shift a 64-bit value. With size_t (32 bits on an x86
+     * build) the shifts by 56..32 are undefined - MSVC masks the count to 5
+     * bits, the header announced a payload of ~2^48 bytes and the client
+     * waited forever, swallowing everything sent after it. Every DevTools
+     * answer above 64 KB (a screenshot, a script's source) went missing on
+     * x86. */
     header.push_back(static_cast<char>(127));
+    const unsigned long long length = len;
     for (int shift = 56; shift >= 0; shift -= 8)
-      header.push_back(static_cast<char>((len >> shift) & 0xFF));
+      header.push_back(static_cast<char>((length >> shift) & 0xFF));
   }
   out->append(header);
   out->append(payload, len);
