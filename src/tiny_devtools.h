@@ -43,6 +43,13 @@ void Broadcast(int target_id, const char* utf8, size_t len);
 /* "ws://127.0.0.1:<port>/devtools/page/<id>", empty when disabled */
 std::string WebSocketUrl(int target_id);
 
+/* Where the DevTools front-end files live (UTF-8): $TINY_DEVTOOLS_FE, else
+ * devtools_fe/ next to the DLL, next to the exe, or the source tree's
+ * out/devtools_fe. The in-process loader serves the built-in DevTools window
+ * from this directory too - the two used to disagree, and without a source
+ * tree the window stayed blank. */
+std::string WebRootUtf8();
+
 }  // namespace devtools
 }  // namespace tiny
 

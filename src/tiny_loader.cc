@@ -20,6 +20,7 @@
 
 #include "base/files/file_util.h"
 #include "tiny_body.h"
+#include "tiny_devtools.h"
 #include "tiny_services.h"
 #include "third_party/WebKit/public/platform/WebTaskRunner.h"
 #include "third_party/WebKit/public/platform/WebURLLoader.h"
@@ -321,26 +322,33 @@ bool ReadResource(const GURL& url, std::string* data, std::string* mime) {
                rel.compare(rel.size() - 17, 17, "tiny_host_shim.js") == 0) {
       out = kHostShimJs;
       ok = true;
-    } else if (rel == "devtools.js") {
-      /* embedder bridge lives in the source tree, not the release build */
-      ok = SlurpFileW(TreeBase() +
-                          L"\\third_party\\WebKit\\Source\\devtools\\"
-                          L"front_end\\devtools.js",
-                      &out);
     } else {
-      /* RELEASE frontend (built by scripts/build_applications.py --debug 0):
-       * inspector.js inlines all autostart modules - the source-mode async
-       * module chain (which dropped a 41-XHR batch in our pump) is gone. */
-      std::wstring base = TreeBase() + L"\\out\\devtools_fe\\";
       std::wstring wrel(rel.begin(), rel.end());
       for (size_t i = 0; i < wrel.size(); ++i)
         if (wrel[i] == L'/') wrel[i] = L'\\';
-      ok = SlurpFileW(base + wrel, &out);
+      /* The directory the remote debugging server serves from too
+       * (TINY_DEVTOOLS_FE, next to the DLL / exe, the tree's out\devtools_fe).
+       * This used to read the source tree only, so in a deployment without one
+       * - the Node package, the kernel shipped inside an installer - the
+       * built-in DevTools window never got past about:blank. */
+      ok = SlurpFileW(
+          base::FilePath::FromUTF8Unsafe(devtools::WebRootUtf8()).value() +
+              L"\\" + wrel,
+          &out);
       if (!ok) {
-        /* fallback: source front_end (lazy resources not in the build) */
-        std::wstring base2 = TreeBase() +
-            L"\\third_party\\WebKit\\Source\\devtools\\front_end\\";
-        ok = SlurpFileW(base2 + wrel, &out);
+        /* RELEASE frontend (built by scripts/build_applications.py --debug 0):
+         * inspector.js inlines all autostart modules - the source-mode async
+         * module chain (which dropped a 41-XHR batch in our pump) is gone. */
+        ok = SlurpFileW(TreeBase() + L"\\out\\devtools_fe\\" + wrel, &out);
+      }
+      if (!ok) {
+        /* the source front-end: devtools.js (the embedder bridge, which
+         * RewriteInspectorHtml injects into inspector.html) and lazy resources
+         * not in the release build */
+        ok = SlurpFileW(TreeBase() +
+                            L"\\third_party\\WebKit\\Source\\devtools\\front_end\\" +
+                            wrel,
+                        &out);
       }
       if (getenv("TINY_DEBUG_LOADER")) {
         fprintf(stderr, "[loader] devtools %s -> %s (%u bytes)\n", rel.c_str(),

@@ -41,7 +41,7 @@ EOF
 #   source tools/env.sh && gn_x86 && ninja -C "$CR/out/x86" -j12 tiny_full tiny_hello_full tiny_e2e
 # 与 out/smoke 同树同补丁同源码, 只是 target_cpu = "x86"; tiny_full(x64) 不受影响.
 # 首次全量约 9760 步 / 18 分钟 (i9-14900KF, -j12), 一次通过, 没有踩到 x86 特有的坑;
-# C++ E2E 在 x86 上与 x64 逐项一致. 打包: tools/package.py <out> --arch x86
+# C++ E2E 在 x86 上与 x64 逐项一致 (36 测试 / 702 项). 打包: tools/package.py <out> --arch x86
 gn_x86() {
   mkdir -p "$CR/out/x86"
   cat > "$CR/out/x86/args.gn" <<'EOF'

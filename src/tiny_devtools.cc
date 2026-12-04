@@ -185,8 +185,10 @@ class Registry : public ws::Sink {
 
   /* DevTools front-end files: TINY_DEVTOOLS_FE (embedders whose exe is not
    * ours, e.g. node.exe hosting the addon), next to the DLL, out/devtools_fe
-   * in the source tree (the same root the in-process loader reads from), or
-   * next to the exe for a deployed build */
+   * in the source tree, or next to the exe for a deployed build. Both the
+   * server (browser clients) and the in-process loader (the built-in window,
+   * see WebRootUtf8) read from here. */
+ public:
   static std::string WebRoot() {
     const char* env = getenv("TINY_DEVTOOLS_FE");
     if (env && *env) return env;
@@ -204,6 +206,7 @@ class Registry : public ws::Sink {
     return fe.AsUTF8Unsafe();
   }
 
+ private:
   ws::Server* server;
   std::map<int, TargetEntry> targets;
   std::map<int, int> sessions;  /* ws session -> target id */
@@ -261,6 +264,10 @@ bool SendToSession(int session_id, const char* utf8, size_t len) {
 
 std::string WebSocketUrl(int target_id) {
   return g_registry ? g_registry->WebSocketUrl(target_id) : std::string();
+}
+
+std::string WebRootUtf8() {
+  return Registry::WebRoot();
 }
 
 }  // namespace devtools

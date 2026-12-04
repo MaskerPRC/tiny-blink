@@ -1322,6 +1322,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
         blink::WebTreeScopeType::Document, &frame_client_);
     web_view_->setMainFrame(main_frame_);
     transparent_ = config->transparent != 0;
+    zoom_base_scale_ = device_scale_;
     /* the frame widget is where input events land; its client receives the
      * cursor / IME / tooltip notifications that used to be dropped on a
      * null client */
@@ -1480,6 +1481,10 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
       needs_begin_frame_ = false;
       web_view_->beginFrame(BlinkNow());
     }
+    /* the DevTools front-end can zoom (Ctrl + / - / 0) once its embedder
+       entry exists; the scopes above are closed by now */
+    if (is_devtools_frontend_ && host_injected_ && !zoom_keys_installed_)
+      zoom_keys_installed_ = EvalScriptRaw(ZoomKeysScript()) == TINY_OK;
     if (web_view_) {
       web_view_->updateAllLifecyclePhases();
       SyncPagePopup();
@@ -2629,6 +2634,44 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     needs_begin_frame_ = true;
   }
 
+  /* ---- DevTools window zoom: Ctrl + / - / 0, like Chrome's DevTools ----
+   * The M49 front-end has no zoom of its own and its text is 11-12 CSS px.
+   * Ctrl + makes one CSS pixel of the front-end cover more device pixels -
+   * what a browser zoom does - and leaves the inspected page alone. */
+  tiny_status SetZoom(double factor) {
+    if (!web_view_ || factor < 0.2 || factor > 6.0) return TINY_ERR_INVALID_ARG;
+    device_scale_ = zoom_base_scale_ * factor;
+    web_view_->setDeviceScaleFactor(static_cast<float>(device_scale_));
+    web_view_->resize(blink::WebSize(CssWidth(), CssHeight()));
+    dirty_ = true;
+    needs_begin_frame_ = true;
+    return TINY_OK;
+  }
+
+  /* installed into the front-end's document once __tinyEmbedder exists */
+  static const char* ZoomKeysScript() {
+    return
+        "(function(){"
+        "if(window.__tinyZoomKeys)return;"
+        "window.__tinyZoomKeys=true;"
+        "var levels=[0.33,0.5,0.67,0.75,0.8,0.9,1,1.1,1.25,1.5,1.75,2,2.5,3];"
+        "var index=levels.indexOf(1);"
+        "document.addEventListener('keydown',function(event){"
+        "if(!(event.ctrlKey||event.metaKey)||event.altKey)return;"
+        "var key=event.key;"
+        "var step=0;"
+        "if(key==='+'||key==='=')step=1;"
+        "else if(key==='-'||key==='_')step=-1;"
+        "else if(key==='0')index=levels.indexOf(1);"
+        "else return;"
+        "event.preventDefault();"
+        "event.stopImmediatePropagation();"
+        "if(step)index=Math.max(0,Math.min(levels.length-1,index+step));"
+        "window.__tinyEmbedder(JSON.stringify({method:'tinySetZoom',params:[levels[index]]}));"
+        "},true);"
+        "})();";
+  }
+
   /* Page.captureScreenshot: what the host would blit, as PNG/JPEG base64 */
   std::string CaptureScreenshot(const std::string& format, double quality, std::string* b64) {
     if (!web_view_) return "no view";
@@ -3056,6 +3099,13 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
       Ack(id, "{}");
       return;
     }
+    if (method == "tinySetZoom") {
+      /* not a DevToolsAPI call: ZoomKeysScript() sends it (Ctrl + / - / 0) */
+      double factor = 1.0;
+      if (params) params->GetDouble(0, &factor);
+      SetZoom(factor);
+      return;  /* nothing is waiting for an answer */
+    }
     /* everything else (bringToFront/setIsDocked/inspectedURLChanged/...):
      * acknowledge with null so frontend callbacks resolve */
     Ack(id, "null");
@@ -3091,13 +3141,40 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     if (!EnsureAgent()) return TINY_ERR_INTERNAL;
     AddSink(kSinkFrontend, nullptr, nullptr, 0);
 
+    /* Sized in CSS pixels from the primary monitor's work area. The front-end
+       wants about 1200x800 CSS px for its three columns; a window of that many
+       *device* pixels on a 150% display is a two-thirds-size stamp with every
+       panel crammed together. Centred: the inspected page may be anywhere. */
+    int width = 1200;
+    int height = 800;
+    int x = 120;
+    int y = 120;
+    POINT origin = {0, 0};
+    MONITORINFO info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info)) {
+      const double scale = EngineDeviceScale();
+      const int work_w = info.rcWork.right - info.rcWork.left;
+      const int work_h = info.rcWork.bottom - info.rcWork.top;
+      const int css_w = static_cast<int>(work_w / scale + 0.5);
+      const int css_h = static_cast<int>(work_h / scale + 0.5);
+      if (width > css_w * 85 / 100) width = css_w * 85 / 100;
+      if (height > css_h * 85 / 100) height = css_h * 85 / 100;
+      const int device_w = static_cast<int>(width * scale + 0.5);
+      const int device_h = static_cast<int>(height * scale + 0.5);
+      x = info.rcWork.left + (work_w - device_w) / 2;
+      y = info.rcWork.top + (work_h - device_h) / 2;
+    }
+
     TinyWebWindowConfig wc;
     memset(&wc, 0, sizeof(wc));
     wc.struct_size = sizeof(TinyWebWindowConfig);
-    wc.x = 120;
-    wc.y = 120;
-    wc.width = 1000;
-    wc.height = 700;
+    wc.x = x;
+    wc.y = y;
+    wc.width = width;
+    wc.height = height;
+    wc.size_is_logical = 1;
     wc.utf8_title = "tiny-blink devtools";
     fe_window_ = tinyWebWindowCreate(&wc);
     if (!fe_window_) return TINY_ERR_INTERNAL;
@@ -3172,6 +3249,8 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
   int real_width_ = 0, real_height_ = 0;
   double real_scale_ = 1.0;
   double device_scale_;
+  double zoom_base_scale_ = 1.0;  /* DevTools front-end: the scale before Ctrl + / - */
+  bool zoom_keys_installed_ = false;
   TinyViewClient view_client_;
   TinyWidgetClient widget_client_;
   TinyPopupClient popup_client_;

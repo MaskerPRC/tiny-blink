@@ -291,10 +291,17 @@ Node 绑定：`new tiny.Window({ frameless, transparent })`、`win.onClosing(fn)
 页面的 `window.close()` 不问）。`closing` 回调要同步拿到答案，所以它和 CDP 报文一样在内核调用里直接派发，不走事件队列。
 
 **验证**：`tiny_e2e` 新增 `window_layer`（样式、几何、窗口将呈现的那一帧的透明度、关闭否决、`window.close()` 不否决、
-v0.3 的 delegate 不被询问、默认窗口不变、宿主 tick 后窗口失效）—— C++ E2E 34 测试 / 692 项、Node 包 25 项全绿。
+v0.3 的 delegate 不被询问、默认窗口不变、宿主 tick 后窗口失效）—— C++ E2E 36 测试 / 702 项、Node 包 25 项全绿。
 真实上屏的透明效果靠「内核自己开的不透明背景窗 + 叠在上面的圆角窗」截图确认（docs/00 #64）。
 
 **x86 构建**（给必须是 32 位的宿主，NSIS 插件就是）：`source tools/env.sh && gn_x86 && ninja -C "$CR/out/x86" -j12 tiny_full tiny_hello_full tiny_e2e`，
 打包 `tools/package.py <out> --arch x86 --preset gui`。同树同补丁同源码，只多一个 out 目录；首次全量 9764 步 / 18 分钟
-（i9-14900KF，-j12）一次通过；C++ E2E 在 x86 上与 x64 逐项一致（34 测试 / 692 项）。`tiny_full.dll` x86 **22.0 MB**（x64 30.4 MB），
+（i9-14900KF，-j12）一次通过；C++ E2E 在 x86 上与 x64 逐项一致（36 测试 / 702 项）。`tiny_full.dll` x86 **22.0 MB**（x64 30.4 MB），
 Node 绑定仍然只有 x64。
+
+## 十、DevTools 窗口（2026-12-05 修订）
+
+- **尺寸**：按 CSS 像素取 1200×800（小屏取工作区的 85%），居中。原来写死 1000×700 **物理**像素：150% 的屏上只剩约 667×467 个 CSS 像素，三栏挤成一团。
+- **缩放**：和 Chrome 的 DevTools 一样，Ctrl + `+` / `-` / `0`（步进 0.33…3）。M49 前端自己没有缩放；实现是让前端的一个 CSS 像素覆盖更多设备像素（device scale × 缩放），被检页面不受影响。脚本在 `__tinyEmbedder` 注入之后装进前端文档，经 `tinySetZoom` 回到内核。
+- **部署**：前端目录与远程调试服务器统一（`TINY_DEVTOOLS_FE` → DLL 旁 → exe 旁 → 源码树 `out\devtools_fe`），打包时带上 `devtools.js` 和 `Images/`。此前没有源码树就打不开（docs/00 #66、#68）。
+- **现代前端不能直接替换**：内核后端报 Protocol-Version 1.1，没有 Target / Log / Browser / Storage / Performance 等域；只开 `Runtime.enable` 时页面日志不产生任何 Runtime 事件（只有 `Console.enable` 时的 `Console.messageAdded`）。新版 Chrome DevTools 接到远程调试口上能看元素、网络、堆快照，但控制台收不到页面输出，启动即报一批 wasn't found。要像新版只有两条路：在后端补兼容事件，或给 M49 前端换皮（它没有主题入口，组件样式在各自的 shadow root 里，只能近似）。

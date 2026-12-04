@@ -6,6 +6,8 @@
 #include <ws2tcpip.h>
 #include <winhttp.h>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 
 #include "e2e_cdp.h"
 
@@ -288,6 +290,55 @@ E2E_TEST(devtools_window) {
   CHECK(JsBool(&fe, "WebInspector.Main._instanceForTest._mainConnection instanceof WebInspector.MainConnection"),
         "front-end uses the in-process MainConnection");
 
+  /* The DevTools window is laid out in CSS pixels - 1200x800, or 85% of a
+   * smaller screen - so it is not a two-thirds-size stamp on a HiDPI display,
+   * and it zooms like Chrome's DevTools: Ctrl + / - / 0. */
+  {
+    /* this process's own DevTools window (another tiny-blink process may have
+     * one open on the same desktop) */
+    struct Finder {
+      HWND found;
+    } finder;
+    finder.found = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(),
+                      [](HWND hwnd, LPARAM param) -> BOOL {
+                        wchar_t klass[64] = {};
+                        GetClassNameW(hwnd, klass, 64);
+                        if (wcscmp(klass, L"tiny_web_window") == 0 &&
+                            GetWindowTextLengthW(hwnd) > 0) {
+                          wchar_t title[64] = {};
+                          GetWindowTextW(hwnd, title, 64);
+                          if (wcscmp(title, L"tiny-blink devtools") == 0)
+                            reinterpret_cast<Finder*>(param)->found = hwnd;
+                        }
+                        return TRUE;
+                      },
+                      reinterpret_cast<LPARAM>(&finder));
+    CHECK(finder.found != nullptr, "the DevTools window exists");
+    RECT client = {0, 0, 0, 0};
+    if (finder.found) GetClientRect(finder.found, &client);
+    const int cw = static_cast<int>(client.right), ch = static_cast<int>(client.bottom);
+    CHECK(cw <= 1200 && cw >= 600 && ch <= 800 && ch >= 400,
+          "DevTools window is 1200x800 CSS px (scaled), or less on a small screen");
+    CHECK(JsBool(&fe, "!!window.__tinyZoomKeys"), "zoom keys are installed in the front-end");
+    const double base = tinyWebViewGetDeviceScaleFactor(fe.view);
+    const double before = base;
+    const unsigned key_down = 1, key_up = (1u << 30) | (1u << 31);
+    /* Ctrl + '+' twice: 1 -> 1.1 -> 1.25; Ctrl + '-': back one; Ctrl + 0: reset */
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBB, key_down, TINY_MOD_CTRL);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBB, key_up, TINY_MOD_CTRL);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before * 1.1, 1e-6);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBB, key_down, TINY_MOD_CTRL);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBB, key_up, TINY_MOD_CTRL);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before * 1.25, 1e-6);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBD, key_down, TINY_MOD_CTRL);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBD, key_up, TINY_MOD_CTRL);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before * 1.1, 1e-6);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, '0', key_down, TINY_MOD_CTRL);
+    tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, '0', key_up, TINY_MOD_CTRL);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before, 1e-6);
+  }
+
   /* Elements */
   CHECK(ShowPanel(&fe, "elements"), "elements panel opens");
   /* M49 TreeOutline keeps its top-level items on _rootElement (children()) */
@@ -440,6 +491,110 @@ E2E_TEST(devtools_window) {
   CHECK_EQ(CountErrors(errors), 0);
   errors.Detach();
   fe.view = nullptr;  /* the page view owns the front-end view */
+}
+
+/* The built-in DevTools window reads its front-end from the directory the
+ * remote debugging server serves (TINY_DEVTOOLS_FE, devtools_fe/ next to the
+ * DLL or the exe, the tree's out\devtools_fe) - not from the source tree
+ * only, as it used to: without a tree (the Node package, the kernel shipped in
+ * an installer) the window stayed on about:blank.
+ *
+ * The variable cannot be set from inside the process under test: the kernel
+ * DLL carries its own static CRT, whose getenv() reads the environment as it
+ * was when the DLL was loaded, so neither SetEnvironmentVariable nor _putenv
+ * in this executable reaches it. A deployment sets the variable before the
+ * process starts, and so does this driver: it runs a child copy of the
+ * executable against a private copy of inspector.html carrying a marker. */
+
+/* Runs this executable with only |test| selected and one extra variable in
+ * its environment; true when the child's suite passed (exit code 0). */
+bool RunSelfWithEnv(const char* test, const char* name, const std::string& value) {
+  wchar_t exe[MAX_PATH + 2] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH + 1);
+  std::string narrow;
+  narrow.resize(WideCharToMultiByte(CP_UTF8, 0, exe, -1, nullptr, 0, nullptr, nullptr));
+  WideCharToMultiByte(CP_UTF8, 0, exe, -1, &narrow[0], (int)narrow.size(), nullptr, nullptr);
+  narrow.resize(narrow.size() - 1);
+  const std::string cmd = "\"" + narrow + "\" --only " + test;
+  std::wstring wcmd(cmd.begin(), cmd.end());  // ASCII: exe path of a test run
+  SetEnvironmentVariableA(name, value.c_str());
+  STARTUPINFOW si;
+  memset(&si, 0, sizeof(si));
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof(pi));
+  const BOOL started = CreateProcessW(nullptr, &wcmd[0], nullptr, nullptr, FALSE, 0,
+                                      nullptr, nullptr, &si, &pi);
+  SetEnvironmentVariableA(name, nullptr);
+  if (!started) return false;
+  WaitForSingleObject(pi.hProcess, 120000);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return code == 0;
+}
+
+/* A private front-end directory holding a marked copy of inspector.html.
+ * Returns the UTF-8 path, empty when the build's own front-end was not found. */
+std::string MarkedFrontendDir() {
+  wchar_t exe[MAX_PATH + 2] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH + 1);
+  const std::wstring exe_dir = std::wstring(exe).substr(0, std::wstring(exe).find_last_of(L"\\/"));
+  const std::wstring candidates[2] = {exe_dir + L"\\devtools_fe\\inspector.html",
+                                      exe_dir + L"\\..\\..\\out\\devtools_fe\\inspector.html"};
+  std::string html;
+  for (int i = 0; i < 2 && html.empty(); ++i) {
+    std::ifstream in(candidates[i].c_str(), std::ios::binary);
+    if (in) html.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  if (html.empty()) return std::string();
+
+  wchar_t temp[MAX_PATH + 2] = {};
+  GetTempPathW(MAX_PATH + 1, temp);
+  const std::wstring dir = std::wstring(temp) + L"tiny_e2e_fe_dir";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const size_t head = html.find("<head>");
+  html.insert(head == std::string::npos ? 0 : head + 6,
+              "<script>window.__feFromEnvDir=1;</script>");
+  {
+    std::ofstream out((dir + L"\\inspector.html").c_str(), std::ios::binary);
+    out << html;
+  }
+  std::string narrow;
+  narrow.resize(WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr));
+  WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, &narrow[0], (int)narrow.size(), nullptr, nullptr);
+  narrow.resize(narrow.size() - 1);
+  return narrow;
+}
+
+E2E_TEST(devtools_frontend_dir) {
+  const std::string dir = MarkedFrontendDir();
+  CHECK(!dir.empty(), "the build's inspector.html is found and copied with a marker");
+  if (dir.empty()) return;
+  CHECK(RunSelfWithEnv("devtools_frontend_dir_env", "TINY_DEVTOOLS_FE", dir),
+        "a child process started with TINY_DEVTOOLS_FE loads the DevTools window from there");
+}
+
+/* Runs in the child started above; nothing to do without the variable. */
+E2E_TEST(devtools_frontend_dir_env) {
+  const char* dir = getenv("TINY_DEVTOOLS_FE");
+  if (!dir || !*dir) {
+    Pass("no TINY_DEVTOOLS_FE in this process: only its driver runs this test");
+    return;
+  }
+  View v(300, 200, 1.0, nullptr);
+  Load(&v, "<title>fe dir</title><p>x</p>", "http://e2e.local/fe.html");
+  View fe(0, 0, 1.0, nullptr, false);
+  CHECK_EQ(tinyWebViewOpenDevTools(v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(v.view);
+  }
+  CHECK(fe.view != nullptr, "opening DevTools creates the front-end view");
+  CHECK(fe.view && WaitJs(&fe, "!!window.__feFromEnvDir", 15000),
+        "the DevTools window loaded inspector.html from TINY_DEVTOOLS_FE");
+  fe.view = nullptr;
 }
 
 /* ------------------------------------------------------ remote debugging */

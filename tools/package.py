@@ -137,6 +137,22 @@ def main():
         if not os.path.isdir(fe):
             sys.exit('missing %s - build the DevTools front-end first (docs/00 M4)' % fe)
         shutil.copytree(fe, os.path.join(out, 'devtools_fe'))
+        # the embedder bridge of the BUILT-IN DevTools window: the loader injects
+        # <script src="devtools.js"> into inspector.html, but the file lives in
+        # the source front_end, not in the release build. Without it the
+        # window cannot start anywhere but next to a source tree.
+        bridge = os.path.join(CR, 'third_party', 'WebKit', 'Source', 'devtools', 'front_end', 'devtools.js')
+        if not os.path.exists(bridge):
+            sys.exit('missing %s - the DevTools embedder bridge' % bridge)
+        shutil.copy2(bridge, os.path.join(out, 'devtools_fe', 'devtools.js'))
+        # the front-end's images (toolbar glyphs, panel icons) are not part of the
+        # release build either; in the tree they were fetched from the source
+        # front_end, which produced 27 "resource missing" errors per DevTools
+        # window everywhere else. 90 files, 331 KB.
+        images = os.path.join(CR, 'third_party', 'WebKit', 'Source', 'devtools', 'front_end', 'Images')
+        if not os.path.isdir(images):
+            sys.exit('missing %s - the DevTools front-end images' % images)
+        shutil.copytree(images, os.path.join(out, 'devtools_fe', 'Images'), dirs_exist_ok=True)
     if args.sdk or args.nodejs:
         os.makedirs(os.path.join(out, 'tiny'))
         shutil.copy2(os.path.join(ROOT, 'src', 'tiny.h'), os.path.join(out, 'tiny', 'tiny.h'))
