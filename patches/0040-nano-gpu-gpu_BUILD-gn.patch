@@ -1,0 +1,26 @@
+diff --git a/gpu/BUILD.gn b/gpu/BUILD.gn
+index 06b16c8..d510b92 100644
+--- a/gpu/BUILD.gn
++++ b/gpu/BUILD.gn
+@@ -34,6 +34,8 @@
+ import("//testing/test.gni")
+ import("//build/config/ui.gni")
+ 
++import("//tiny/nano_args.gni")
++
+ config("gpu_implementation") {
+   defines = [ "GPU_IMPLEMENTATION" ]
+ }
+@@ -47,6 +49,12 @@ component("gpu") {
+     "//gpu/config:config_sources",
+     "//gpu/ipc:ipc_sources",
+   ]
++  if (tiny_nano) {
++    # tiny nano: no GPU process, no in-process command buffer. The service side
++    # (GLES2 decoder + shader translator) is unreachable here and its static
++    # initializers keep ~0.9 MB alive against /OPT:REF.
++    public_deps -= [ "//gpu/command_buffer/service:service_sources" ]
++  }
+ }
+ 
+ # GYP version: //gpu/gpu.gyp:command_buffer_gles2

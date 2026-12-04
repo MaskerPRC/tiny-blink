@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>tiny-blink scrape demo</title>
+<style>
+  body { font: 15px/1.5 "Microsoft YaHei", Arial, sans-serif; margin: 24px; color: #222; }
+  li { margin: 4px 0; }
+  #more { margin-top: 24px; padding: 12px; background: #eef6ff; border-radius: 8px; display: none; }
+</style>
+<h1>Release notes</h1>
+<ul id="list">
+  <li><a href="https://example.org/v1">v1.0 - first cut</a></li>
+  <li><a href="https://example.org/v2">v1.1 - DevTools overlay</a></li>
+  <li><a href="https://example.org/v3">v1.2 - Node.js binding</a></li>
+</ul>
+<div style="height: 1600px; background: linear-gradient(#fff, #eef2ff)"></div>
+<div id="more">lazy section: <span id="more-count"></span></div>
+<script>
+  // a page that fills itself in over time, like any modern SPA
+  setTimeout(function () {
+    var li = document.createElement('li');
+    li.innerHTML = '<a href="https://example.org/v4">v1.3 - appended 150 ms later</a>';
+    document.getElementById('list').appendChild(li);
+  }, 150);
+  window.onscroll = function () {
+    var more = document.getElementById('more');
+    more.style.display = 'block';
+    document.getElementById('more-count').textContent = 'shown after scroll, y=' + window.scrollY;
+  };
+</script>

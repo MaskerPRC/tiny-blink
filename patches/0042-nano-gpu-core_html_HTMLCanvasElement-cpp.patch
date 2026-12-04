@@ -1,0 +1,72 @@
+diff --git a/third_party/WebKit/Source/core/html/HTMLCanvasElement.cpp b/third_party/WebKit/Source/core/html/HTMLCanvasElement.cpp
+index 07a62ea..67ea7b8 100644
+--- a/third_party/WebKit/Source/core/html/HTMLCanvasElement.cpp
++++ b/third_party/WebKit/Source/core/html/HTMLCanvasElement.cpp
+@@ -47,14 +47,20 @@
+ #include "core/paint/PaintLayer.h"
+ #include "platform/MIMETypeRegistry.h"
+ #include "platform/RuntimeEnabledFeatures.h"
++#if !defined(TINY_NANO)  // tiny nano: no GPU paths
+ #include "platform/graphics/Canvas2DImageBufferSurface.h"
++#else
++#include "third_party/skia/include/core/SkSurface.h"  // came in through that header
++#endif  // !TINY_NANO
+ #include "platform/graphics/CanvasMetrics.h"
+ #include "platform/graphics/ExpensiveCanvasHeuristicParameters.h"
+ #include "platform/graphics/ImageBuffer.h"
+ #include "platform/graphics/RecordingImageBufferSurface.h"
+ #include "platform/graphics/StaticBitmapImage.h"
+ #include "platform/graphics/UnacceleratedImageBufferSurface.h"
++#if !defined(TINY_NANO)
+ #include "platform/graphics/gpu/AcceleratedImageBufferSurface.h"
++#endif  // !TINY_NANO
+ #include "platform/transforms/AffineTransform.h"
+ #include "public/platform/Platform.h"
+ #include "public/platform/WebTraceLocation.h"
+@@ -635,6 +641,12 @@ bool HTMLCanvasElement::originClean() const
+ 
+ bool HTMLCanvasElement::shouldAccelerate(const IntSize& size) const
+ {
++#if defined(TINY_NANO)
++    // tiny nano: this kernel never has a GL context; canvases stay on the
++    // software (ImageDataBuffer / display-list) paths below.
++    (void)size;
++    return false;
++#else
+     if (m_context && !m_context->is2d())
+         return false;
+ 
+@@ -677,6 +689,7 @@ bool HTMLCanvasElement::shouldAccelerate(const IntSize& size) const
+         return false;
+ 
+     return true;
++#endif  // TINY_NANO
+ }
+ 
+ class UnacceleratedSurfaceFactory : public RecordingImageBufferFallbackSurfaceFactory {
+@@ -705,13 +718,15 @@ PassOwnPtr<ImageBufferSurface> HTMLCanvasElement::createImageBufferSurface(const
+     OpacityMode opacityMode = !m_context || m_context->hasAlpha() ? NonOpaque : Opaque;
+ 
+     *msaaSampleCount = 0;
++#if !defined(TINY_NANO)
+     if (is3D()) {
+         // If 3d, but the use of the canvas will be for non-accelerated content
+         // then make a non-accelerated ImageBuffer. This means copying the internal
+         // Image will require a pixel readback, but that is unavoidable in this case.
+         return adoptPtr(new AcceleratedImageBufferSurface(deviceSize, opacityMode));
+     }
+-
++#endif  // !TINY_NANO
++#if !defined(TINY_NANO)
+     if (shouldAccelerate(deviceSize)) {
+         if (document().settings())
+             *msaaSampleCount = document().settings()->accelerated2dCanvasMSAASampleCount();
+@@ -723,6 +738,8 @@ PassOwnPtr<ImageBufferSurface> HTMLCanvasElement::createImageBufferSurface(const
+         CanvasMetrics::countCanvasContextUsage(CanvasMetrics::GPUAccelerated2DCanvasImageBufferCreationFailed);
+     }
+ 
++#endif  // !TINY_NANO
++
+     OwnPtr<RecordingImageBufferFallbackSurfaceFactory> surfaceFactory = adoptPtr(new UnacceleratedSurfaceFactory());
+ 
+     if (shouldUseDisplayList(deviceSize)) {

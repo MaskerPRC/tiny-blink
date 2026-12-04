@@ -1,0 +1,94 @@
+diff --git a/third_party/WebKit/Source/web/WebViewImpl.cpp b/third_party/WebKit/Source/web/WebViewImpl.cpp
+index 16dba7f..5251bdf 100644
+--- a/third_party/WebKit/Source/web/WebViewImpl.cpp
++++ b/third_party/WebKit/Source/web/WebViewImpl.cpp
+@@ -92,10 +92,14 @@
+ #include "core/timing/Performance.h"
+ #include "modules/accessibility/AXObject.h"
+ #include "modules/accessibility/AXObjectCacheImpl.h"
++#if !defined(TINY_NANO)
+ #include "modules/credentialmanager/CredentialManagerClient.h"
+ #include "modules/encryptedmedia/MediaKeysController.h"
++#endif  // !TINY_NANO
+ #include "modules/storage/StorageNamespaceController.h"
++#if !defined(TINY_NANO)
+ #include "modules/webgl/WebGLRenderingContext.h"
++#endif  // !TINY_NANO
+ #include "platform/ContextMenu.h"
+ #include "platform/ContextMenuItem.h"
+ #include "platform/Cursor.h"
+@@ -115,7 +119,9 @@
+ #include "platform/graphics/GraphicsContext.h"
+ #include "platform/graphics/Image.h"
+ #include "platform/graphics/ImageBuffer.h"
++#if !defined(TINY_NANO)
+ #include "platform/graphics/gpu/DrawingBuffer.h"
++#endif  // !TINY_NANO
+ #include "platform/graphics/paint/DrawingRecorder.h"
+ #include "platform/scroll/ScrollbarTheme.h"
+ #include "platform/weborigin/SchemeRegistry.h"
+@@ -151,7 +157,9 @@
+ #include "web/CompositionUnderlineVectorBuilder.h"
+ #include "web/ContextFeaturesClientImpl.h"
+ #include "web/ContextMenuAllowedScope.h"
++#if !defined(TINY_NANO)
+ #include "web/DatabaseClientImpl.h"
++#endif  // !TINY_NANO
+ #include "web/DevToolsEmulator.h"
+ #include "web/FullscreenController.h"
+ #include "web/GraphicsLayerFactoryChromium.h"
+@@ -161,8 +169,10 @@
+ #include "web/PrerendererClientImpl.h"
+ #include "web/ResizeViewportAnchor.h"
+ #include "web/RotationViewportAnchor.h"
++#if !defined(TINY_NANO)
+ #include "web/SpeechRecognitionClientProxy.h"
+ #include "web/StorageQuotaClientImpl.h"
++#endif  // !TINY_NANO
+ #include "web/ValidationMessageClientImpl.h"
+ #include "web/ViewportAnchor.h"
+ #include "web/WebDevToolsAgentImpl.h"
+@@ -435,7 +445,9 @@ void WebViewImpl::setMainFrame(WebFrame* frame)
+ void WebViewImpl::setCredentialManagerClient(WebCredentialManagerClient* webCredentialManagerClient)
+ {
+     ASSERT(m_page);
++#if !defined(TINY_NANO)
+     provideCredentialManagerClientTo(*m_page, new CredentialManagerClient(webCredentialManagerClient));
++#endif  // !TINY_NANO
+ }
+ 
+ void WebViewImpl::setPrerendererClient(WebPrerendererClient* prerendererClient)
+@@ -515,12 +527,15 @@ WebViewImpl::WebViewImpl(WebViewClient* client)
+     pageClients.spellCheckerClient = &m_spellCheckerClientImpl;
+ 
+     m_page = Page::createOrdinary(pageClients);
++#if !defined(TINY_NANO)
+     MediaKeysController::provideMediaKeysTo(*m_page, &m_mediaKeysClientImpl);
+     provideSpeechRecognitionTo(*m_page, SpeechRecognitionClientProxy::create(client ? client->speechRecognizer() : nullptr));
++#endif  // !TINY_NANO
+     provideContextFeaturesTo(*m_page, ContextFeaturesClientImpl::create());
++#if !defined(TINY_NANO)
+     provideDatabaseClientTo(*m_page, DatabaseClientImpl::create());
+-
+     provideStorageQuotaClientTo(*m_page, StorageQuotaClientImpl::create());
++#endif  // !TINY_NANO
+     m_page->setValidationMessageClient(ValidationMessageClientImpl::create(*this));
+     provideWorkerGlobalScopeProxyProviderTo(*m_page, WorkerGlobalScopeProxyProviderImpl::create());
+     StorageNamespaceController::provideStorageNamespaceTo(*m_page, &m_storageClientImpl);
+@@ -4581,12 +4596,16 @@ void WebViewImpl::pointerLockMouseEvent(const WebInputEvent& event)
+ 
+ void WebViewImpl::forceNextWebGLContextCreationToFail()
+ {
++#if !defined(TINY_NANO)
+     WebGLRenderingContext::forceNextWebGLContextCreationToFail();
++#endif  // !TINY_NANO
+ }
+ 
+ void WebViewImpl::forceNextDrawingBufferCreationToFail()
+ {
++#if !defined(TINY_NANO)  // tiny nano: no DrawingBuffer (GPU-only)
+     DrawingBuffer::forceNextDrawingBufferCreationToFail();
++#endif  // !TINY_NANO
+ }
+ 
+ void WebViewImpl::updatePageOverlays()

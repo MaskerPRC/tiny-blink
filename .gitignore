@@ -1,0 +1,10 @@
+vendor/
+out/
+build_out/
+*.log
+Thumbs.db
+miniblink49-ref/
+
+# 运行 / 调试的临时产物：日志、trace、探针脚本、做补丁时的中转副本
+out_logs/
+__pycache__/

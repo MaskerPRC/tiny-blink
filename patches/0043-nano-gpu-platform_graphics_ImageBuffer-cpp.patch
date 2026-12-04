@@ -1,0 +1,41 @@
+diff --git a/third_party/WebKit/Source/platform/graphics/ImageBuffer.cpp b/third_party/WebKit/Source/platform/graphics/ImageBuffer.cpp
+index 1c419b7..a861025 100644
+--- a/third_party/WebKit/Source/platform/graphics/ImageBuffer.cpp
++++ b/third_party/WebKit/Source/platform/graphics/ImageBuffer.cpp
+@@ -177,6 +177,11 @@ WebLayer* ImageBuffer::platformLayer() const
+ 
+ bool ImageBuffer::copyToPlatformTexture(WebGraphicsContext3D* context, Platform3DObject texture, GLenum internalFormat, GLenum destType, GLint level, bool premultiplyAlpha, bool flipY)
+ {
++#if defined(TINY_NANO)
++    // tiny nano: GPU-only entry points (WebGL / accelerated canvas) that no
++    // caller can reach in this kernel
++    return false;
++#else
+     if (!Extensions3DUtil::canUseCopyTextureCHROMIUM(GL_TEXTURE_2D, internalFormat, destType, level))
+         return false;
+ 
+@@ -236,10 +241,16 @@ bool ImageBuffer::copyToPlatformTexture(WebGraphicsContext3D* context, Platform3
+     provider->grContext()->resetContext(kTextureBinding_GrGLBackendState);
+ 
+     return true;
++#endif  // TINY_NANO
+ }
+ 
+ bool ImageBuffer::copyRenderingResultsFromDrawingBuffer(DrawingBuffer* drawingBuffer, SourceDrawingBuffer sourceBuffer)
+ {
++#if defined(TINY_NANO)
++    // tiny nano: GPU-only entry points (WebGL / accelerated canvas) that no
++    // caller can reach in this kernel
++    return false;
++#else
+     if (!drawingBuffer || !m_surface->isAccelerated())
+         return false;
+     OwnPtr<WebGraphicsContext3DProvider> provider = adoptPtr(Platform::current()->createSharedOffscreenGraphicsContext3DProvider());
+@@ -256,6 +267,7 @@ bool ImageBuffer::copyRenderingResultsFromDrawingBuffer(DrawingBuffer* drawingBu
+ 
+     return drawingBuffer->copyToPlatformTexture(context3D, textureId, GL_RGBA,
+         GL_UNSIGNED_BYTE, 0, true, false, sourceBuffer);
++#endif  // TINY_NANO
+ }
+ 
+ void ImageBuffer::draw(GraphicsContext& context, const FloatRect& destRect, const FloatRect* srcPtr, SkXfermode::Mode op)

@@ -1,0 +1,117 @@
+# nanoblink (GN arg tiny_nano=true, out/nano): the Blink feature areas the
+# trimmed kernel leaves out. This file is synced to tiny/nano_modules.gni and
+# read by the nano patches in Blink's GN files (patches/0010+): every entry in
+# the first list removes modules/<name>/ (implementation + IDL + generated
+# bindings); the other two lists are the web/ (chromium layer) glue and the
+# hand-written bindings that belong to them. out/smoke never imports this.
+#
+# What stays on purpose: canvas2d, fetch, websockets, crypto, encoding,
+# storage, netinfo, donottrack, plugins (DOM only), accessibility (dead code
+# the linker drops anyway), SVG, XSLT/libxml, the inspector.
+
+tiny_nano_excluded_modules = [
+  "webgl",               # + ANGLE / gpu / command_buffer fall out of the link
+  "webaudio",
+  "webdatabase",         # + sqlite
+  "indexeddb",
+  "filesystem",
+  "mediastream",         # getUserMedia / RTCPeerConnection
+  "speech",
+  "encryptedmedia",
+  "mediasource",
+  "serviceworkers",
+  "cachestorage",
+  "webmidi",
+  "quota",
+  "presentation",
+  "bluetooth",
+  "webusb",
+  "vr",
+  "push_messaging",
+  "background_sync",
+  "notifications",
+  "geofencing",
+  "navigatorcontentutils",
+  "credentialmanager",
+  "permissions",
+  "gamepad",
+  "device_orientation",
+  "screen_orientation",
+  "battery",
+  "vibration",
+  "nfc",
+  "beacon",
+  "wake_lock",
+  "remoteplayback",
+  "app_banner",
+  "audio_output_devices",
+  "device_light",
+  "compositorworker",
+  "worklet",
+  "mediarecorder",
+  "mediasession",
+  "mediacapturefromelement",
+  "geolocation",
+  "navigatorconnect",     # experimental navigator.connect, only has partials on ServiceWorkerGlobalScope
+]
+
+# web/ glue files of those modules (excluded from the web target; their
+# registration sites are wrapped in #if !defined(TINY_NANO) in the shared files)
+tiny_nano_excluded_web_files = [
+  "DatabaseClientImpl.cpp",
+  "DatabaseClientImpl.h",
+  "WebDatabase.cpp",
+  "IndexedDBClientImpl.cpp",
+  "IndexedDBClientImpl.h",
+  "WebIDBKey.cpp",
+  "WebIDBKeyRange.cpp",
+  "LocalFileSystemClient.cpp",
+  "LocalFileSystemClient.h",
+  "WebDOMFileSystem.cpp",
+  "UserMediaClientImpl.cpp",
+  "UserMediaClientImpl.h",
+  "WebDOMMediaStreamTrack.cpp",
+  "WebMediaDevicesRequest.cpp",
+  "WebMediaStreamRegistry.cpp",
+  "WebUserMediaRequest.cpp",
+  "SpeechRecognitionClientProxy.cpp",
+  "SpeechRecognitionClientProxy.h",
+  "WebSpeechGrammar.cpp",
+  "WebSpeechRecognitionHandle.cpp",
+  "WebSpeechRecognitionResult.cpp",
+  "MediaKeysClientImpl.cpp",
+  "MediaKeysClientImpl.h",
+  "ServiceWorkerGlobalScopeClientImpl.cpp",
+  "ServiceWorkerGlobalScopeClientImpl.h",
+  "ServiceWorkerGlobalScopeProxy.cpp",
+  "ServiceWorkerGlobalScopeProxy.h",
+  "MIDIClientProxy.cpp",
+  "MIDIClientProxy.h",
+  "WebMIDIPermissionRequest.cpp",
+  "StorageQuotaClientImpl.cpp",
+  "StorageQuotaClientImpl.h",
+  "NotificationPermissionClientImpl.cpp",
+  "NotificationPermissionClientImpl.h",
+  "GeolocationClientProxy.cpp",
+  "GeolocationClientProxy.h",
+  "WebGeolocationController.cpp",
+  "WebGeolocationError.cpp",
+  "WebGeolocationPermissionRequest.cpp",
+  "WebGeolocationPermissionRequestManager.cpp",
+  "WebGeolocationPosition.cpp",
+  "NavigatorContentUtilsClientImpl.cpp",
+  "NavigatorContentUtilsClientImpl.h",
+  "AudioOutputDeviceClientImpl.cpp",
+  "AudioOutputDeviceClientImpl.h",
+]
+
+# hand-written bindings (bindings/modules/v8[/custom]/) of those modules
+tiny_nano_excluded_binding_files = [
+  "V8CustomSQLStatementErrorCallback.cpp",
+  "V8DeviceMotionEventCustom.cpp",
+  "V8ServiceWorkerMessageEventCustom.cpp",
+]
+
+# IDL files outside modules/<name>/ that only exist for excluded modules
+# (none so far; kept for completeness)
+tiny_nano_kept_idl_files = []

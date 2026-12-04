@@ -1,0 +1,14 @@
+diff --git a/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.h b/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.h
+index 78a46de..808a0d5 100644
+--- a/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.h
++++ b/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.h
+@@ -107,7 +107,9 @@ private:
+ 
+     RefPtr<WorkerThread> m_workerThread;
+     RefPtr<WorkerLoaderProxy> m_loaderProxy;
++#if !defined(TINY_NANO)  // tiny nano: no service workers (the OwnPtr dtor needs the complete type)
+     OwnPtrWillBePersistent<ServiceWorkerGlobalScopeProxy> m_workerGlobalScopeProxy;
++#endif  // !TINY_NANO
+     OwnPtrWillBePersistent<WorkerInspectorProxy> m_workerInspectorProxy;
+ 
+     // 'shadow page' - created to proxy loading requests from the worker.

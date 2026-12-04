@@ -1,0 +1,24 @@
+diff --git a/third_party/WebKit/Source/web/WebSharedWorkerImpl.cpp b/third_party/WebKit/Source/web/WebSharedWorkerImpl.cpp
+index aac5fb5..9be033b 100644
+--- a/third_party/WebKit/Source/web/WebSharedWorkerImpl.cpp
++++ b/third_party/WebKit/Source/web/WebSharedWorkerImpl.cpp
+@@ -67,7 +67,9 @@
+ #include "public/web/WebView.h"
+ #include "public/web/WebWorkerContentSettingsClientProxy.h"
+ #include "public/web/modules/serviceworker/WebServiceWorkerNetworkProvider.h"
++#if !defined(TINY_NANO)
+ #include "web/LocalFileSystemClient.h"
++#endif  // !TINY_NANO
+ #include "web/WebDataSourceImpl.h"
+ #include "web/WebLocalFrameImpl.h"
+ #include "web/WorkerContentSettingsClient.h"
+@@ -330,7 +332,9 @@ void WebSharedWorkerImpl::onScriptLoaderFinished()
+     SecurityOrigin* starterOrigin = document->securityOrigin();
+ 
+     OwnPtrWillBeRawPtr<WorkerClients> workerClients = WorkerClients::create();
++#if !defined(TINY_NANO)
+     provideLocalFileSystemToWorker(workerClients.get(), LocalFileSystemClient::create());
++#endif  // !TINY_NANO
+     WebSecurityOrigin webSecurityOrigin(m_loadingDocument->securityOrigin());
+     provideContentSettingsClientToWorker(workerClients.get(), adoptPtr(m_client->createWorkerContentSettingsClientProxy(webSecurityOrigin)));
+     RefPtrWillBeRawPtr<ContentSecurityPolicy> contentSecurityPolicy = m_mainScriptLoader->releaseContentSecurityPolicy();

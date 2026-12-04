@@ -1,0 +1,37 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/v8/v8.gni b/third_party/WebKit/Source/bindings/modules/v8/v8.gni
+index 1d8f7df..56629a8 100644
+--- a/third_party/WebKit/Source/bindings/modules/v8/v8.gni
++++ b/third_party/WebKit/Source/bindings/modules/v8/v8.gni
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ 
+ import("custom/custom.gni")
++import("//tiny/nano_args.gni")
+ 
+ # Make the files absolute so they can be imported to anywhere.
+ bindings_modules_v8_files =
+@@ -21,6 +22,24 @@ bindings_modules_v8_files =
+                     "WebGLAny.h",
+                   ],
+                   "abspath") + bindings_modules_v8_custom_files
++if (tiny_nano) {
++  # tiny nano: the hand-written module bindings for dropped areas
++  import("//tiny/nano_modules.gni")
++  _nano_keep = []
++  foreach (_f, bindings_modules_v8_files) {
++    _nano_drop = false
++    foreach (_x, tiny_nano_excluded_binding_files) {
++      if (get_path_info(_f, "file") == _x) {
++        _nano_drop = true
++      }
++    }
++    if (!_nano_drop) {
++      _nano_keep += [ _f ]
++    }
++  }
++  bindings_modules_v8_files = []
++  bindings_modules_v8_files = _nano_keep
++}
+ 
+ bindings_modules_v8_unittest_files =
+     get_path_info([ "V8BindingForModulesTest.cpp" ], "abspath")

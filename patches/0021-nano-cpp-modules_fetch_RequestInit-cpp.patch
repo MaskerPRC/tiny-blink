@@ -1,0 +1,42 @@
+diff --git a/third_party/WebKit/Source/modules/fetch/RequestInit.cpp b/third_party/WebKit/Source/modules/fetch/RequestInit.cpp
+index f59bd5c..46d0358 100644
+--- a/third_party/WebKit/Source/modules/fetch/RequestInit.cpp
++++ b/third_party/WebKit/Source/modules/fetch/RequestInit.cpp
+@@ -11,11 +11,15 @@
+ #include "bindings/core/v8/V8Blob.h"
+ #include "bindings/core/v8/V8FormData.h"
+ #include "bindings/core/v8/V8URLSearchParams.h"
++#if !defined(TINY_NANO)  // tiny nano: no credentialmanager module
+ #include "bindings/modules/v8/V8PasswordCredential.h"
++#endif
+ #include "core/dom/URLSearchParams.h"
+ #include "core/fileapi/Blob.h"
+ #include "core/html/FormData.h"
++#if !defined(TINY_NANO)  // tiny nano: no credentialmanager module
+ #include "modules/credentialmanager/PasswordCredential.h"
++#endif
+ #include "modules/fetch/FetchBlobDataConsumerHandle.h"
+ #include "modules/fetch/FetchFormDataConsumerHandle.h"
+ #include "modules/fetch/Headers.h"
+@@ -85,7 +89,9 @@ RequestInit::RequestInit(ExecutionContext* context, const Dictionary& options, E
+         RefPtr<EncodedFormData> formData = V8URLSearchParams::toImpl(v8::Local<v8::Object>::Cast(v8Body))->encodeFormData();
+         contentType = AtomicString("application/x-www-form-urlencoded;charset=UTF-8", AtomicString::ConstructFromLiteral);
+         body = FetchFormDataConsumerHandle::create(context, formData.release());
+-    } else if (V8PasswordCredential::hasInstance(v8Body, isolate)) {
++    }
++#if !defined(TINY_NANO)  // tiny nano: no credentialmanager module
++    else if (V8PasswordCredential::hasInstance(v8Body, isolate)) {
+         // See https://w3c.github.io/webappsec-credential-management/#monkey-patching-fetch-4
+         // and https://w3c.github.io/webappsec-credential-management/#monkey-patching-fetch-3
+         isCredentialRequest = true;
+@@ -93,7 +99,9 @@ RequestInit::RequestInit(ExecutionContext* context, const Dictionary& options, E
+ 
+         RefPtr<EncodedFormData> encodedData = credential->encodeFormData(contentType);
+         body = FetchFormDataConsumerHandle::create(context, encodedData.release());
+-    } else if (v8Body->IsString()) {
++    }
++#endif  // !TINY_NANO
++    else if (v8Body->IsString()) {
+         contentType = "text/plain;charset=UTF-8";
+         body = FetchFormDataConsumerHandle::create(toUSVString(isolate, v8Body, exceptionState));
+     }

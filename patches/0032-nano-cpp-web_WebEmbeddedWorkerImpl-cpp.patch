@@ -1,0 +1,64 @@
+diff --git a/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.cpp b/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.cpp
+index 774c4de..3dc80ac 100644
+--- a/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.cpp
++++ b/third_party/WebKit/Source/web/WebEmbeddedWorkerImpl.cpp
+@@ -44,8 +44,10 @@
+ #include "core/workers/WorkerLoaderProxy.h"
+ #include "core/workers/WorkerScriptLoader.h"
+ #include "core/workers/WorkerThreadStartupData.h"
++#if !defined(TINY_NANO)
+ #include "modules/serviceworkers/ServiceWorkerContainerClient.h"
+ #include "modules/serviceworkers/ServiceWorkerThread.h"
++#endif  // !TINY_NANO
+ #include "platform/SharedBuffer.h"
+ #include "platform/heap/Handle.h"
+ #include "platform/network/ContentSecurityPolicyParsers.h"
+@@ -59,8 +61,10 @@
+ #include "public/web/WebWorkerContentSettingsClientProxy.h"
+ #include "public/web/modules/serviceworker/WebServiceWorkerContextClient.h"
+ #include "public/web/modules/serviceworker/WebServiceWorkerNetworkProvider.h"
++#if !defined(TINY_NANO)
+ #include "web/ServiceWorkerGlobalScopeClientImpl.h"
+ #include "web/ServiceWorkerGlobalScopeProxy.h"
++#endif  // !TINY_NANO
+ #include "web/WebDataSourceImpl.h"
+ #include "web/WebLocalFrameImpl.h"
+ #include "web/WorkerContentSettingsClient.h"
+@@ -107,10 +111,12 @@ WebEmbeddedWorkerImpl::~WebEmbeddedWorkerImpl()
+     // Detach the client before closing the view to avoid getting called back.
+     m_mainFrame->setClient(0);
+ 
++#if !defined(TINY_NANO)  // tiny nano: no service workers
+     if (m_workerGlobalScopeProxy) {
+         m_workerGlobalScopeProxy->detach();
+         m_workerGlobalScopeProxy.clear();
+     }
++#endif  // !TINY_NANO
+ 
+     m_webView->close();
+     m_mainFrame->close();
+@@ -335,8 +341,10 @@ void WebEmbeddedWorkerImpl::startWorkerThread()
+ 
+     OwnPtrWillBeRawPtr<WorkerClients> workerClients = WorkerClients::create();
+     provideContentSettingsClientToWorker(workerClients.get(), m_contentSettingsClient.release());
++#if !defined(TINY_NANO)
+     provideServiceWorkerGlobalScopeClientToWorker(workerClients.get(), ServiceWorkerGlobalScopeClientImpl::create(*m_workerContextClient));
+     provideServiceWorkerContainerClientToWorker(workerClients.get(), adoptPtr(m_workerContextClient->createServiceWorkerProvider()));
++#endif  // !TINY_NANO
+ 
+     // We need to set the CSP to both the shadow page's document and the ServiceWorkerGlobalScope.
+     document->initContentSecurityPolicy(m_mainScriptLoader->releaseContentSecurityPolicy());
+@@ -355,9 +363,13 @@ void WebEmbeddedWorkerImpl::startWorkerThread()
+ 
+     m_mainScriptLoader.clear();
+ 
++#if !defined(TINY_NANO)
+     m_workerGlobalScopeProxy = ServiceWorkerGlobalScopeProxy::create(*this, *document, *m_workerContextClient);
++#endif  // !TINY_NANO
+     m_loaderProxy = WorkerLoaderProxy::create(this);
++#if !defined(TINY_NANO)
+     m_workerThread = ServiceWorkerThread::create(m_loaderProxy, *m_workerGlobalScopeProxy);
++#endif  // !TINY_NANO
+     m_workerThread->start(startupData.release());
+     m_workerInspectorProxy->workerThreadCreated(document, m_workerThread.get(), scriptURL);
+ }

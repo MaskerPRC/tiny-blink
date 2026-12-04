@@ -1,0 +1,13 @@
+diff --git a/third_party/WebKit/Source/core/inspector/ScriptArguments.h b/third_party/WebKit/Source/core/inspector/ScriptArguments.h
+index ea086bf..7ea0b42 100644
+--- a/third_party/WebKit/Source/core/inspector/ScriptArguments.h
++++ b/third_party/WebKit/Source/core/inspector/ScriptArguments.h
+@@ -53,6 +53,8 @@ public:
+     ScriptState* scriptState() const { return m_scriptState.get(); }
+ 
+     bool getFirstArgumentAsString(String&) const;
++    /* every argument stringified the way DevTools prints it, joined by a space */
++    bool getAllArgumentsAsString(String&) const;
+ 
+     DEFINE_INLINE_TRACE() { }
+ 

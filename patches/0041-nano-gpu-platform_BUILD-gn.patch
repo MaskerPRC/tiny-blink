@@ -1,0 +1,45 @@
+diff --git a/third_party/WebKit/Source/platform/BUILD.gn b/third_party/WebKit/Source/platform/BUILD.gn
+index 7b85d69..324889e 100644
+--- a/third_party/WebKit/Source/platform/BUILD.gn
++++ b/third_party/WebKit/Source/platform/BUILD.gn
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ 
+ import("//build/config/ui.gni")
++import("//tiny/nano_args.gni")
+ import("//testing/test.gni")
+ import("//third_party/WebKit/Source/build/scripts/scripts.gni")
+ import("//third_party/WebKit/Source/config.gni")
+@@ -160,6 +161,32 @@ component("platform") {
+   sources = platform_files
+   sources -= blink_platform_neon_files
+   sources -= blink_platform_sse_files
++  if (tiny_nano) {
++    # tiny nano: the GPU-only files (see core/html/HTMLCanvasElement.cpp for
++    # the branches that would reach them). WebGLImageConversion stays: the
++    # video element uses it.
++    _nano_gpu_files = [
++      "AcceleratedImageBufferSurface.cpp",
++      "DrawingBuffer.cpp",
++      "Extensions3DUtil.cpp",
++      "SharedContextRateLimiter.cpp",
++      "Canvas2DLayerBridge.cpp",
++    ]
++    _nano_keep = []
++    foreach (_f, sources) {
++      _nano_drop = false
++      foreach (_x, _nano_gpu_files) {
++        if (get_path_info(_f, "file") == _x) {
++          _nano_drop = true
++        }
++      }
++      if (!_nano_drop) {
++        _nano_keep += [ _f ]
++      }
++    }
++    sources = []
++    sources = _nano_keep
++  }
+ 
+   # Add in the generated files.
+   sources += get_target_outputs(":font_family_names") +

@@ -1,0 +1,34 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/v8/custom/custom.gni b/third_party/WebKit/Source/bindings/modules/v8/custom/custom.gni
+index 1c7cc60..6424cca 100644
+--- a/third_party/WebKit/Source/bindings/modules/v8/custom/custom.gni
++++ b/third_party/WebKit/Source/bindings/modules/v8/custom/custom.gni
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ 
+ # Make the files absolute so they can be imported to anywhere.
++import("//tiny/nano_args.gni")
+ bindings_modules_v8_custom_files =
+     get_path_info([
+                     "V8CustomSQLStatementErrorCallback.cpp",
+@@ -10,3 +11,21 @@ bindings_modules_v8_custom_files =
+                     "V8ServiceWorkerMessageEventCustom.cpp",
+                   ],
+                   "abspath")
++  # tiny nano: hand-written bindings of the dropped modules
++  if (tiny_nano) {
++    import("//tiny/nano_modules.gni")
++    _nano_keep = []
++    foreach (_f, bindings_modules_v8_custom_files) {
++      _nano_drop = false
++      foreach (_x, tiny_nano_excluded_binding_files) {
++        if (get_path_info(_f, "file") == _x) {
++          _nano_drop = true
++        }
++      }
++      if (!_nano_drop) {
++        _nano_keep += [ _f ]
++      }
++    }
++    bindings_modules_v8_custom_files = []
++    bindings_modules_v8_custom_files = _nano_keep
++  }

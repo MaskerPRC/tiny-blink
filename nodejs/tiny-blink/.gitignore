@@ -1,0 +1,9 @@
+# produced by tools/package.py --nodejs (30 MB dll + data): regenerate, don't commit
+tiny/
+devtools_fe/
+# produced by node-gyp
+build/
+node_modules/
+# example output
+devtools-shot.png
+screenshot.png

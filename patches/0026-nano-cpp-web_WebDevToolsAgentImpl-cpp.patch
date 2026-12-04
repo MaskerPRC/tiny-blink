@@ -1,0 +1,59 @@
+diff --git a/third_party/WebKit/Source/web/WebDevToolsAgentImpl.cpp b/third_party/WebKit/Source/web/WebDevToolsAgentImpl.cpp
+index 8edb0df..8434f74 100644
+--- a/third_party/WebKit/Source/web/WebDevToolsAgentImpl.cpp
++++ b/third_party/WebKit/Source/web/WebDevToolsAgentImpl.cpp
+@@ -73,13 +73,17 @@
+ #include "core/page/FocusController.h"
+ #include "core/page/Page.h"
+ #include "modules/accessibility/InspectorAccessibilityAgent.h"
++#if !defined(TINY_NANO)
+ #include "modules/cachestorage/InspectorCacheStorageAgent.h"
+ #include "modules/device_orientation/DeviceOrientationInspectorAgent.h"
+ #include "modules/filesystem/InspectorFileSystemAgent.h"
+ #include "modules/indexeddb/InspectorIndexedDBAgent.h"
+ #include "modules/screen_orientation/ScreenOrientationInspectorAgent.h"
++#endif  // !TINY_NANO
+ #include "modules/storage/InspectorDOMStorageAgent.h"
++#if !defined(TINY_NANO)
+ #include "modules/webdatabase/InspectorDatabaseAgent.h"
++#endif  // !TINY_NANO
+ #include "platform/JSONValues.h"
+ #include "platform/RuntimeEnabledFeatures.h"
+ #include "platform/TraceEvent.h"
+@@ -297,11 +301,15 @@ PassOwnPtrWillBeRawPtr<WebDevToolsAgentImpl> WebDevToolsAgentImpl::create(WebLoc
+     agent->registerAgent(InspectorRenderingAgent::create(frame));
+     agent->registerAgent(InspectorEmulationAgent::create(frame, agent));
+     // TODO(dgozman): migrate each of the following agents to frame once module is ready.
++#if !defined(TINY_NANO)
+     agent->registerAgent(InspectorDatabaseAgent::create(view->page()));
+     agent->registerAgent(DeviceOrientationInspectorAgent::create(view->page()));
++#endif  // !TINY_NANO
+     agent->registerAgent(InspectorAccessibilityAgent::create(view->page()));
+     agent->registerAgent(InspectorDOMStorageAgent::create(view->page()));
++#if !defined(TINY_NANO)
+     agent->registerAgent(InspectorCacheStorageAgent::create());
++#endif  // !TINY_NANO
+     agent->layerTreeViewChanged(view->layerTreeView());
+     return adoptPtrWillBeNoop(agent);
+ }
+@@ -375,7 +383,9 @@ WebDevToolsAgentImpl::WebDevToolsAgentImpl(
+     m_agents.append(workerAgentPtr.release());
+     m_agents.append(pageConsoleAgentPtr.release());
+ 
++#if !defined(TINY_NANO)
+     m_agents.append(ScreenOrientationInspectorAgent::create(*m_webLocalFrameImpl->frame()));
++#endif  // !TINY_NANO
+ }
+ 
+ WebDevToolsAgentImpl::~WebDevToolsAgentImpl()
+@@ -461,8 +471,10 @@ void WebDevToolsAgentImpl::initializeDeferredAgents()
+     m_agents.append(InspectorMemoryAgent::create());
+ 
+     m_agents.append(InspectorApplicationCacheAgent::create(m_inspectedFrames.get()));
++#if !defined(TINY_NANO)
+     m_agents.append(InspectorFileSystemAgent::create(m_inspectedFrames.get()));
+     m_agents.append(InspectorIndexedDBAgent::create(m_inspectedFrames.get()));
++#endif  // !TINY_NANO
+ 
+     OwnPtrWillBeRawPtr<InspectorDebuggerAgent> debuggerAgentPtr(PageDebuggerAgent::create(MainThreadDebugger::instance(), m_inspectedFrames.get(), injectedScriptManager));
+     InspectorDebuggerAgent* debuggerAgent = debuggerAgentPtr.get();

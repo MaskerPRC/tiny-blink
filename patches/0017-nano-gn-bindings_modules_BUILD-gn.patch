@@ -1,0 +1,41 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/BUILD.gn b/third_party/WebKit/Source/bindings/modules/BUILD.gn
+index e84cd69..e1ad986 100644
+--- a/third_party/WebKit/Source/bindings/modules/BUILD.gn
++++ b/third_party/WebKit/Source/bindings/modules/BUILD.gn
+@@ -7,6 +7,7 @@ import("//third_party/WebKit/Source/bindings/core/core.gni")
+ import("//third_party/WebKit/Source/bindings/modules/modules.gni")
+ import("//third_party/WebKit/Source/bindings/scripts/scripts.gni")
+ import("//third_party/WebKit/Source/build/scripts/scripts.gni")
++import("//tiny/nano_args.gni")
+ 
+ visibility = [ "//third_party/WebKit/*" ]
+ 
+@@ -71,9 +72,11 @@ compute_interfaces_info_individual("interfaces_info_individual_modules") {
+   component_info_file =
+       "$bindings_modules_output_dir/ComponentInfoModules.pickle"
+   deps = [
+-    ":modules_core_global_constructors_idls",
+     ":modules_global_constructors_idls",
+   ]
++  if (!tiny_nano) {  # tiny nano: no service / compositor worker globals
++    deps += [ ":modules_core_global_constructors_idls" ]
++  }
+ }
+ 
+ # GYP version: Source/bindings/modules/generated.gyp:interfaces_info
+@@ -117,6 +120,7 @@ compute_global_objects("modules_global_objects") {
+ }
+ 
+ # GYP version: Source/bindings/modules/generated.gyp:modules_core_global_constructors_idls
++if (!tiny_nano) {  # tiny nano: the list is empty, an action needs outputs
+ generate_global_constructors("modules_core_global_constructors_idls") {
+   sources = core_idl_files + core_idl_with_modules_dependency_files
+   global_objects_file =
+@@ -128,6 +132,7 @@ generate_global_constructors("modules_core_global_constructors_idls") {
+     ":modules_global_objects",
+   ]
+ }
++}
+ 
+ # GYP version: Source/bindings/modules/generated.gyp:modules_global_constructors_idls
+ generate_global_constructors("modules_global_constructors_idls") {

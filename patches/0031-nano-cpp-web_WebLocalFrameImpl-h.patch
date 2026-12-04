@@ -1,0 +1,26 @@
+diff --git a/third_party/WebKit/Source/web/WebLocalFrameImpl.h b/third_party/WebKit/Source/web/WebLocalFrameImpl.h
+index 2b6eba7..ddc1556 100644
+--- a/third_party/WebKit/Source/web/WebLocalFrameImpl.h
++++ b/third_party/WebKit/Source/web/WebLocalFrameImpl.h
+@@ -37,7 +37,9 @@
+ #include "public/platform/WebFileSystemType.h"
+ #include "public/web/WebLocalFrame.h"
+ #include "web/FrameLoaderClientImpl.h"
++#if !defined(TINY_NANO)
+ #include "web/UserMediaClientImpl.h"
++#endif  // !TINY_NANO
+ #include "web/WebFrameImplBase.h"
+ #include "wtf/Compiler.h"
+ #include "wtf/OwnPtr.h"
+@@ -395,9 +397,10 @@ private:
+     IntSize m_inputEventsOffsetForEmulation;
+     float m_inputEventsScaleFactorForEmulation;
+ 
++#if !defined(TINY_NANO)
+     UserMediaClientImpl m_userMediaClientImpl;
+-
+     OwnPtrWillBeMember<GeolocationClientProxy> m_geolocationClientProxy;
++#endif  // !TINY_NANO
+ 
+     WebDevToolsFrontendImpl* m_webDevToolsFrontend;
+ 

@@ -1,0 +1,86 @@
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index ab0d6c5..0ab592f 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -24,6 +24,22 @@ declare_args() {
+   # builds on Linux that could use a different version of the compiler.
+   treat_warnings_as_errors = true
+ 
++  # tiny (nano variant): defines for every target in the build (TINY_NANO...),
++  # and /O1 instead of /O2 wherever a target asks for optimize_max (V8, Skia).
++  # Defaults keep the stock behaviour.
++  tiny_global_defines = []
++  tiny_optimize_size_everywhere = false
++
++  # tiny (nano variant, size pass): whole-program optimization for every
++  # optimized target (/GL + /LTCG, the official-build treatment), and the
++  # frame-pointer switch (tiny_size_flags drops "/Oy-": kept frame pointers
++  # are a debugging convenience, x64 unwinding uses .pdata regardless).
++  # Link-time code generation also reports codegen-only warnings (mesa
++  # C4723, yasm C4743) that /WX turns into errors and /wd cannot reach:
++  # out/nano sets treat_warnings_as_errors = false for the same reason.
++  tiny_ltcg = false
++  tiny_size_flags = false
++
+   # Normally, Android builds are lightly optimized, even for debug builds, to
+   # keep binary size down. Setting this flag to true disables such optimization
+   android_full_debug = false
+@@ -115,6 +131,7 @@ config("compiler") {
+   cflags_objcc = []
+   ldflags = []
+   defines = []
++  defines += tiny_global_defines
+   configs = []
+ 
+   # System-specific flags. If your compiler flags apply to one of the
+@@ -665,6 +682,12 @@ config("default_warnings") {
+     cflags += [
+       # Warnings permanently disabled:
+ 
++      # C4819: the file contains a character that cannot be represented in
++      #        the current code page (e.g. UTF-8 spec notation in comments
++      #        on a cp936/GBK locale machine). Harmless for codegen.
++      #        VS2015 RTM cl has no /utf-8, so disable globally instead.
++      "/wd4819",
++
+       # C4091: 'typedef ': ignored on left of 'X' when no variable is
+       #                    declared.
+       # This happens in a number of Windows headers. Dumb.
+@@ -1060,6 +1083,23 @@ if (is_win) {
+       "/cgthreads:8",
+     ]
+   }
++  if (tiny_ltcg) {
++    common_optimize_on_cflags += [
++      "/GL",  # Whole program optimization.
++      "/wd4702",  # Unreachable code under WPO.
++    ]
++    common_optimize_on_ldflags += [
++      "/LTCG",  # Link-time code generation.
++      "/cgthreads:8",
++    ]
++  }
++  if (tiny_size_flags) {
++    common_optimize_on_cflags -= [
++      "/Oy-",  # /O1 and /O2 imply /Oy
++      "/Ob2",  # auto-inlining: /Ob1 keeps only functions marked inline
++    ]
++    common_optimize_on_cflags += [ "/Ob1" ]
++  }
+ } else {
+   common_optimize_on_cflags = [
+     # Don't emit the GCC version ident directives, they just end up in the
+@@ -1177,7 +1217,12 @@ config("optimize_max") {
+     if (is_win) {
+       # Favor speed over size, /O2 must be before the common flags. The GYP
+       # build also specifies /Ot, /Oi, and /GF, but these are implied by /O2.
+-      cflags = [ "/O2" ] + common_optimize_on_cflags
++      # tiny: the nano variant takes /O1 here as well.
++      if (tiny_optimize_size_everywhere) {
++        cflags = [ "/O1" ] + common_optimize_on_cflags
++      } else {
++        cflags = [ "/O2" ] + common_optimize_on_cflags
++      }
+       if (is_official_build) {
+         # TODO(GYP): TODO(dpranke): Should these only be on in an official
+         # build, or on all the time? For now we'll require official build so

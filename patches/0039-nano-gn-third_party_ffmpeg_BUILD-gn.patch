@@ -1,0 +1,46 @@
+diff --git a/third_party/ffmpeg/BUILD.gn b/third_party/ffmpeg/BUILD.gn
+index c048d53..2617b54 100644
+--- a/third_party/ffmpeg/BUILD.gn
++++ b/third_party/ffmpeg/BUILD.gn
+@@ -2,6 +2,7 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//tiny/nano_args.gni")
+ import("ffmpeg_options.gni")
+ import("ffmpeg_generated.gni")
+ 
+@@ -52,6 +53,20 @@ if (has_yasm_deps) {
+   }
+ }
+ 
++# tiny nano: //build/config/compiler:optimize without the /GL that
++# common_optimize_on_cflags carries in the size pass (see the comment next to
++# the configs below: /O1 is "the only supported mode", /GL behaves like /O2).
++config("ffmpeg_optimize_native") {
++  cflags = [
++    "/O1",
++    "/d2Zi+",
++    "/Zc:inline",
++    "/Gw",
++    "/Oi",
++  ]
++  ldflags = [ "/OPT:ICF" ]
++}
++
+ config("ffmpeg_dependent_config") {
+   include_dirs = [
+     platform_config_root,
+@@ -178,7 +193,11 @@ source_set("ffmpeg_internal") {
+     # Setting the optimizations to 'speed' or to 'max' on Windows results in
+     # a lot of unresolved symbols. The only supported mode is 'size' (see
+     # crbug.com/264459).
+-    configs += [ "//build/config/compiler:optimize" ]
++    if (tiny_nano) {
++      configs += [ ":ffmpeg_optimize_native" ]
++    } else {
++      configs += [ "//build/config/compiler:optimize" ]
++    }
+   } else {
+     configs += [ "//build/config/compiler:optimize_max" ]
+   }

@@ -1,0 +1,256 @@
+# tiny kernel targets. This file is synced from the repo (src/BUILD.gn) by
+# tools/sync_src.py - do not edit the in-tree copy.
+#
+# - "tiny"          skeleton: stand-in backend, no chromium deps, fast link
+# - "tiny_full"     the real thing: Blink + V8 (TINY_WITH_BLINK)
+# - "tiny_nano"     the trimmed variant of the same (GN arg tiny_nano)
+
+# nanoblink switch (declared in nano_args.gni so the Blink GN files can
+# import it too): the tree's nano patches (feature areas dropped from the
+# Blink build, see patches/00NN-nano-*.patch) and the kernel's #ifdef TINY_NANO
+# paths key off this. out/smoke never sets it.
+import("//tiny/nano_args.gni")
+
+shared_library("tiny") {
+  output_name = "tiny"
+  sources = [
+    "tiny_core.cc",
+    "tiny_webview.cc",
+    "tiny_window.cc",
+    "tiny_window_ui.cc",
+  ]
+  defines = [ "TINY_EXPORTS" ]
+  libs = [
+    "user32.lib",
+    "gdi32.lib",
+    "comdlg32.lib",
+    "imm32.lib",
+  ]
+}
+
+executable("tiny_hello") {
+  sources = [
+    "examples/hello.cc",
+  ]
+  deps = [ ":tiny" ]
+}
+
+# Blink asks blink::Platform::loadResource(name) for its user-agent
+# stylesheets, inspector glue, private scripts and form-control pickers. Chrome
+# ships them in blink_resources.pak; tiny embeds the same source files at build
+# time (mirrors third_party/WebKit/public/blink_resources.grd for Windows,
+# minus the audio impulse responses). [name Blink asks for, source file].
+blink_resource_files = [
+  ["html.css", "//third_party/WebKit/Source/core/css/html.css"],
+  ["quirks.css", "//third_party/WebKit/Source/core/css/quirks.css"],
+  ["view-source.css", "//third_party/WebKit/Source/core/css/view-source.css"],
+  ["themeWin.css", "//third_party/WebKit/Source/core/css/themeWin.css"],
+  ["themeWinQuirks.css", "//third_party/WebKit/Source/core/css/themeWinQuirks.css"],
+  ["themeInputMultipleFields.css",
+   "//third_party/WebKit/Source/core/css/themeInputMultipleFields.css"],
+  ["svg.css", "//third_party/WebKit/Source/core/css/svg.css"],
+  ["mathml.css", "//third_party/WebKit/Source/core/css/mathml.css"],
+  ["mediaControls.css", "//third_party/WebKit/Source/core/css/mediaControls.css"],
+  ["mediaControlsNew.css", "//third_party/WebKit/Source/core/css/mediaControlsNew.css"],
+  ["fullscreen.css", "//third_party/WebKit/Source/core/css/fullscreen.css"],
+  ["xhtmlmp.css", "//third_party/WebKit/Source/core/css/xhtmlmp.css"],
+  ["viewportAndroid.css", "//third_party/WebKit/Source/core/css/viewportAndroid.css"],
+  ["InspectorOverlayPage.html",
+   "//third_party/WebKit/Source/core/inspector/InspectorOverlayPage.html"],
+  ["InjectedScriptSource.js",
+   "//third_party/WebKit/Source/core/inspector/InjectedScriptSource.js"],
+  ["DebuggerScriptSource.js",
+   "//third_party/WebKit/Source/core/inspector/DebuggerScript.js"],
+  ["DocumentExecCommand.js",
+   "//third_party/WebKit/Source/core/editing/js/DocumentExecCommand.js"],
+  ["DocumentXMLTreeViewer.css",
+   "//third_party/WebKit/Source/core/xml/DocumentXMLTreeViewer.css"],
+  ["DocumentXMLTreeViewer.js",
+   "//third_party/WebKit/Source/core/xml/DocumentXMLTreeViewer.js"],
+  ["HTMLMarqueeElement.js",
+   "//third_party/WebKit/Source/core/html/HTMLMarqueeElement.js"],
+  ["PrivateScriptRunner.js",
+   "//third_party/WebKit/Source/bindings/core/v8/PrivateScriptRunner.js"],
+  ["pickerCommon.js", "//third_party/WebKit/Source/web/resources/pickerCommon.js"],
+  ["pickerCommon.css", "//third_party/WebKit/Source/web/resources/pickerCommon.css"],
+  ["calendarPicker.css", "//third_party/WebKit/Source/web/resources/calendarPicker.css"],
+  ["calendarPicker.js", "//third_party/WebKit/Source/web/resources/calendarPicker.js"],
+  ["pickerButton.css", "//third_party/WebKit/Source/web/resources/pickerButton.css"],
+  ["suggestionPicker.css",
+   "//third_party/WebKit/Source/web/resources/suggestionPicker.css"],
+  ["suggestionPicker.js",
+   "//third_party/WebKit/Source/web/resources/suggestionPicker.js"],
+  ["colorSuggestionPicker.css",
+   "//third_party/WebKit/Source/web/resources/colorSuggestionPicker.css"],
+  ["colorSuggestionPicker.js",
+   "//third_party/WebKit/Source/web/resources/colorSuggestionPicker.js"],
+  ["listPicker.css", "//third_party/WebKit/Source/web/resources/listPicker.css"],
+  ["listPicker.js", "//third_party/WebKit/Source/web/resources/listPicker.js"],
+]
+
+action("blink_resources") {
+  script = "gen/gen_blink_resources.py"
+  outputs = [
+    "$root_gen_dir/tiny/tiny_resources.cc",
+  ]
+  args = [ rebase_path(outputs[0], root_build_dir) ]
+  sources = []
+  foreach(res, blink_resource_files) {
+    sources += [ res[1] ]
+    args += [
+      res[0],
+      rebase_path(res[1], root_build_dir),
+    ]
+  }
+}
+
+# The kernel comes in two variants built from the same sources and the same
+# C ABI (tiny.h):
+#   tiny_full  everything Blink 49 has (default)
+#   tiny_nano  the trimmed build: GN arg tiny_nano=true (args.gn) adds the
+#              TINY_NANO define everywhere and the tree's nano patches drop
+#              the feature areas docs/00 M10 lists. Same sources here.
+template("tiny_kernel") {
+  # variant-specific defines come from the caller (full: none, nano: TINY_NANO)
+  variant_defines = invoker.defines
+shared_library(target_name) {
+  output_name = target_name
+  sources = [
+    "tiny_blink.cc",
+    "tiny_blob.cc",
+    "tiny_body.cc",
+    "tiny_clipboard.cc",
+    "tiny_cookies.cc",
+    "tiny_core.cc",
+    "tiny_devtools.cc",
+    "tiny_discardable.cc",
+    "tiny_encode.cc",
+    "tiny_httpd.cc",
+    "tiny_loader.cc",
+    "tiny_messageport.cc",
+    "tiny_net.cc",
+    "tiny_services.cc",
+    "tiny_theme.cc",
+    "tiny_window.cc",
+    "tiny_window_ui.cc",
+    "tiny_ws.cc",
+    "$root_gen_dir/tiny/tiny_resources.cc",
+  ]
+  defines = [
+    "TINY_EXPORTS",
+    "TINY_WITH_BLINK",
+  ]
+  defines += variant_defines
+  defines += [
+    # gin/v8_initializer.h gates the blob-loading API behind this; v8 in this
+    # tree is built with external startup data (natives_blob/snapshot_blob.bin).
+    "V8_USE_EXTERNAL_STARTUP_DATA",
+  ]
+  include_dirs = [
+    "//v8",  # v8 internal includes use "include/..." style
+    "//third_party/WebKit/Source",  # internal headers (WebLocalFrameImpl etc.)
+    "//third_party/WebKit",
+    "$root_gen_dir/blink",  # generated bindings pulled in by internal headers
+  ]
+  # internal blink headers fire /W4 warnings in our TU; don't fail on them
+  cflags = [
+    "/WX-",
+    "/wd4800",  # template-instantiation noise from WTF/CheckedArithmetic
+  ]
+  libs = [
+    "user32.lib",
+    "gdi32.lib",
+    "ws2_32.lib",
+    "winhttp.lib",
+    "comdlg32.lib",
+    "imm32.lib",
+  ]
+  deps = [
+    ":blink_resources",
+    "//base",
+    "//base:i18n",
+    "//ui/events:dom_keycode_converter",  # DOM key / code tables
+    "//skia",
+    "//url",
+    "//v8",
+    "//v8:v8_libplatform",
+    "//third_party/WebKit/public:blink",
+  ]
+  # link-time dead code elimination: the solink rule passes /PDB (= /DEBUG),
+  # whose default is /OPT:NOREF - without this the DLL links EVERYTHING
+  # (43MB). REF+ICF drop unreferenced functions and fold identical ones.
+  ldflags = [
+    "/OPT:REF",
+    "/OPT:ICF",
+    "/INCREMENTAL:NO",
+  ]
+}
+}
+
+tiny_kernel("tiny_full") {
+  defines = []
+}
+tiny_kernel("tiny_nano") {
+  defines = [ "TINY_NANO" ]
+}
+
+executable("tiny_hello_full") {
+  sources = [
+    "examples/hello_full.cc",
+  ]
+  deps = [ ":tiny_full" ]
+}
+
+# the selftest against the trimmed kernel
+executable("tiny_hello_nano") {
+  sources = [
+    "examples/hello_full.cc",
+  ]
+  deps = [ ":tiny_nano" ]
+}
+
+# headless engine driver: load a document, pump, run scripts, print results
+executable("tiny_probe") {
+  sources = [
+    "examples/probe.cc",
+  ]
+  include_dirs = [ "." ]
+  deps = [ ":tiny_full" ]
+}
+
+# end-to-end tests: headless harness driving the public C API (tiny_e2e_nano
+# is the same harness linked against the trimmed kernel)
+template("tiny_e2e_suite") {
+  executable(target_name) {
+    sources = [
+      "examples/e2e_main.cc",
+      "examples/e2e_core.cc",
+      "examples/e2e_web.cc",
+      "examples/e2e_cdp.cc",
+      "examples/e2e_dbg.cc",
+      "examples/e2e_fe.cc",
+    ]
+    include_dirs = [ "." ]
+    libs = [
+      "winhttp.lib",
+      "winmm.lib",  # timeBeginPeriod(1): the pump loop's Sleep(1) granularity
+      "ws2_32.lib",
+    ]
+    deps = invoker.deps
+  }
+}
+tiny_e2e_suite("tiny_e2e") {
+  deps = [ ":tiny_full" ]
+}
+tiny_e2e_suite("tiny_e2e_nano") {
+  deps = [ ":tiny_nano" ]
+}
+
+# demo: simplified Baidu search page rendered by tiny (demos/baidu-search)
+executable("demo_baidu") {
+  sources = [
+    "demos/baidu-search/main.cc",
+  ]
+  include_dirs = [ "." ]  # resolve #include "tiny.h" from tiny/ (synced root)
+  deps = [ ":tiny_full" ]
+}

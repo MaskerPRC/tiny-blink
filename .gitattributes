@@ -1,0 +1,5 @@
+# 按字节原样入库，不做任何行尾转换。
+# 这里的文件对字节敏感：tools/env.sh 是 bash 脚本（CRLF 会让 source 失败）、
+# patches/*.patch 的上下文行必须和被补丁的源文件逐字节一致、VS2015 的源文件靠 UTF-8 BOM。
+# 而 Windows 上的 Git 系统配置默认 core.autocrlf=true。
+* -text

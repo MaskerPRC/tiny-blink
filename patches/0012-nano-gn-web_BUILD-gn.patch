@@ -1,0 +1,37 @@
+diff --git a/third_party/WebKit/Source/web/BUILD.gn b/third_party/WebKit/Source/web/BUILD.gn
+index 0113419..0a66c4e 100644
+--- a/third_party/WebKit/Source/web/BUILD.gn
++++ b/third_party/WebKit/Source/web/BUILD.gn
+@@ -9,6 +9,7 @@ import("//third_party/WebKit/Source/config.gni")
+ import("//third_party/WebKit/Source/core/core.gni")
+ import("//third_party/WebKit/Source/modules/modules.gni")
+ import("//third_party/WebKit/Source/platform/platform.gni")
++import("//tiny/nano_args.gni")
+ 
+ visibility = [ "//third_party/WebKit/*" ]
+ web_gypi = exec_script("//build/gypi_to_gn.py",
+@@ -40,6 +41,24 @@ component("web") {
+   ]
+ 
+   sources = web_gypi.web_files
++  # tiny nano: the web/ glue of the dropped modules (see //tiny/nano_modules.gni)
++  if (tiny_nano) {
++    import("//tiny/nano_modules.gni")
++    _nano_keep = []
++    foreach (_f, sources) {
++      _nano_drop = false
++      foreach (_x, tiny_nano_excluded_web_files) {
++        if (get_path_info(_f, "file") == _x) {
++          _nano_drop = true
++        }
++      }
++      if (!_nano_drop) {
++        _nano_keep += [ _f ]
++      }
++    }
++    sources = []
++    sources = _nano_keep
++  }
+ 
+   if (!use_default_render_theme) {
+     sources -= [ "default/WebRenderTheme.cpp" ]

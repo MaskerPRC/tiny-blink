@@ -1,0 +1,316 @@
+/* Binding tests for the Node.js addon: everything the kernel can do is
+ * already covered by the C++ E2E suite (src/examples/e2e_*.cc); this checks
+ * the JS side of the fence - marshalling, events, promises, input, CDP.
+ *
+ *   node test/run.js        (no network: data: URLs only)
+ */
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const tiny = require('..');
+
+const tests = [];
+function test(name, fn) { tests.push([name, fn]); }
+const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));  // let the pump run
+
+const DATA = (html) => 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+
+// the kernel cannot be re-initialized after shutdown (M49 Blink), so the
+// whole file runs with remote debugging on and the default-off check runs in
+// a child process
+tiny.init({ remoteDebuggingPort: 0, headless: true });  // headless: windows stay hidden
+
+test('version', () => {
+  assert.strictEqual(tiny.version.major, 0);
+  assert.strictEqual(typeof tiny.version.tag, 'string');
+  assert.ok(tiny.version.nodeApi >= 8);
+});
+
+test('remote debugging: off unless asked (child process)', async () => {
+  const { execFileSync } = require('child_process');
+  const out = execFileSync(process.execPath, ['-e', "const t = require('" + path.join(__dirname, '..').replace(/\\/g, '/') + "'); console.log(JSON.stringify([t.remoteDebuggingAddress(), process.version]));"],
+    { encoding: 'utf8' });
+  assert.strictEqual(JSON.parse(out)[0], null);
+});
+
+test('view: load data URL, title/url/loading events', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  const events = [];
+  view.on('title', (t) => events.push('title:' + t));
+  view.on('url', (u) => events.push('url:' + u.slice(0, 14)));
+  view.on('loading', (s) => events.push('loading:' + s));
+  await view.load(DATA('<title>hello &amp; bye</title><p>ok'));
+  assert.strictEqual(view.title, 'hello & bye');
+  assert.ok(view.url.startsWith('data:text/html'));
+  assert.ok(events.includes('title:hello & bye'));
+  assert.ok(events.includes('loading:2'), 'DONE reported');
+  assert.strictEqual(view.loadingState, tiny.LOAD.DONE);
+  view.close();
+});
+
+test('view: loadHTML + eval + exceptions', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  await view.loadHTML('<!doctype html><title>t</title><div id="d" data-x="7">text</div>');
+  assert.strictEqual(view.eval('1 + 1'), 2);
+  assert.strictEqual(view.eval('document.getElementById("d").textContent'), 'text');
+  assert.strictEqual(view.eval('undefined'), undefined);
+  assert.strictEqual(view.eval('({ a: [1, 2], b: "x" }).a[1]'), 2);
+  assert.strictEqual(view.eval('"中文 é"'), '中文 é');
+  assert.throws(() => view.eval('nope.is()'), /nope/);
+  view.close();
+});
+
+test('view: page console -> event', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  const logs = [];
+  view.on('console', (level, text, source, line) => logs.push([level, text, line]));
+  await view.loadHTML('<script>console.log("a", 1); console.error("b"); console.warn(42)</script>');
+  await settle();
+  view.tick();
+  assert.deepStrictEqual(logs.map((l) => l[0] + ':' + l[1]), ['1:a 1', '3:b', '2:42']);
+  assert.ok(logs[0][2] > 0, 'line number');
+  view.close();
+});
+
+test('view: bind - page calls node synchronously', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  const seen = [];
+  view.bind('echo', (a, b) => { seen.push([a, b]); return { sum: a + b }; });
+  view.bind('nothing', () => {});
+  await view.loadHTML('<script>window.r1 = JSON.stringify(echo(2, 3)); window.r2 = String(nothing(1));</script>');
+  assert.deepStrictEqual(seen, [[2, 3]]);
+  assert.strictEqual(view.eval('window.r1'), '{"sum":5}');
+  assert.strictEqual(view.eval('window.r2'), 'undefined');
+  view.close();
+});
+
+test('view: bind - one argument is not wrapped in an array', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  const seen = [];
+  view.bind('one', (x) => { seen.push(x); return x; });
+  view.bind('many', (...args) => { seen.push(args); });
+  await view.loadHTML('<script>window.r = [one("s"), one(42), one([1, 2]), one({ a: 1 })]; many(1, "two", null, true);</script>');
+  assert.deepStrictEqual(seen, ['s', 42, [1, 2], { a: 1 }, [1, 'two', null, true]]);
+  assert.deepStrictEqual(view.eval('window.r'), [['s'], [42], [[1, 2]], [{ a: 1 }]].map((a) => a[0]));
+  view.close();
+});
+
+test('view: bind survives reload', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  let calls = 0;
+  view.bind('ping', () => { calls++; });
+  await view.loadHTML('<script>ping()</script>');
+  await view.loadHTML('<script>ping()</script>');
+  assert.strictEqual(calls, 2);
+  view.close();
+});
+
+test('input: mouse click / move / hover', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  await view.loadHTML(`<style>#b { position: absolute; left: 100px; top: 50px; width: 40px; height: 20px; background: #00f; }
+    #b:hover { background: #f00; }</style><div id="b"></div><script>
+    window.log = []; var b = document.getElementById('b');
+    b.onclick = function (e) { log.push('click:' + e.clientX + ',' + e.clientY); };
+    b.onmousedown = function (e) { log.push('down:' + e.button); };
+    b.onmouseup = function (e) { log.push('up:' + e.button); };
+    document.onmousemove = function (e) { log.push('move:' + e.clientX); };</script>`);
+  view.moveMouse(10, 10);
+  view.moveMouse(120, 60);
+  view.click(120, 60);
+  view.tick();
+  assert.deepStrictEqual(view.eval('window.log'), ['move:10', 'move:120', 'down:0', 'up:0', 'click:120,60']);
+  // hover style applied on paint: blue -> red
+  const s = view.deviceScaleFactor;
+  const px = (frame, x, y) => { const i = (Math.round(y * s) * frame.stride + Math.round(x * s) * 4); return [frame.data[i + 2], frame.data[i + 1], frame.data[i]]; };
+  view.moveMouse(10, 10); view.tick();
+  assert.deepStrictEqual(px(view.paint(), 120, 60), [0, 0, 255]);
+  view.moveMouse(120, 60); view.tick();
+  assert.deepStrictEqual(px(view.paint(), 120, 60), [255, 0, 0]);
+  view.mouseLeave();
+  view.close();
+});
+
+test('input: focus, typeText (bmp + surrogate pair), press Enter', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  await view.loadHTML(`<input id="i"><script>
+    window.log = []; var i = document.getElementById('i');
+    i.onkeydown = function (e) { log.push('kd:' + e.key + ':' + e.keyCode); };
+    i.oninput = function () { log.push('input:' + i.value); };
+    document.body.onfocusin = function () { log.push('focusin:' + document.activeElement.id); };</script>`);
+  view.focus(true);  // the window has focus
+  view.eval('document.getElementById("i").focus()');
+  view.click(20, 12);  // into the input (body margin is 8px)
+  view.tick();
+  assert.strictEqual(view.eval('document.activeElement.id'), 'i');
+  assert.strictEqual(view.textInputType, 1);
+  view.typeText('héllo 😀');
+  view.press('ENTER');
+  view.tick();
+  assert.strictEqual(view.eval('document.getElementById("i").value'), 'héllo 😀');
+  assert.deepStrictEqual(view.eval('window.log'), [
+    'input:h', 'input:hé', 'input:hél', 'input:héll', 'input:héllo', 'input:héllo ', 'input:héllo 😀', 'kd:Enter:13',
+  ]);
+  view.close();
+});
+
+test('paint: BGRA buffer, device scale, dirty rect, PNG', async () => {
+  const view = new tiny.View({ width: 200, height: 100, deviceScaleFactor: 2 });
+  await view.loadHTML('<style>html,body{margin:0;background:#fff}#r{position:absolute;left:10px;top:20px;width:30px;height:40px;background:#f00}</style><div id="r"></div>');
+  const f = view.paint();
+  assert.strictEqual(f.width, 400);
+  assert.strictEqual(f.height, 200);
+  assert.strictEqual(f.stride, 1600);
+  assert.ok(Buffer.isBuffer(f.data) && f.data.length === 400 * 200 * 4);
+  const px = (x, y) => { const i = y * f.stride + x * 4; return [f.data[i + 2], f.data[i + 1], f.data[i]]; };
+  assert.deepStrictEqual(px(40, 60), [255, 0, 0], 'red in CSS px (20,30) -> device (40,60)');
+  assert.deepStrictEqual(px(300, 20), [255, 255, 255]);
+  assert.deepStrictEqual(f.dirty, [0, 0, 400, 200]);
+  const f2 = view.paint();
+  assert.strictEqual(f2.data, f.data, 'the Buffer is reused between paints');
+  const png = view.toPNG();
+  assert.deepStrictEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.strictEqual(png.readUInt32BE(16), 400);
+  assert.strictEqual(png.readUInt32BE(20), 200);
+  const file = path.join(os.tmpdir(), 'tiny-blink-test.png');
+  fs.writeFileSync(file, png);
+  assert.ok(fs.statSync(file).size > 200);
+  assert.strictEqual(view.width, 200);
+  view.close();
+});
+
+test('view: resize', async () => {
+  const view = new tiny.View({ width: 200, height: 100 });
+  await view.loadHTML('<div id="d">x</div>');
+  view.resize(333, 111);
+  assert.strictEqual(view.width, 333);
+  assert.strictEqual(view.height, 111);
+  assert.strictEqual(view.paint().width, Math.round(333 * view.deviceScaleFactor));
+  view.close();
+});
+
+test('cdp: send/resolve, protocol events, error rejection', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  const cdp = view.devtools();
+  assert.strictEqual(view.devtools(), cdp, 'one session per view');
+  const consoleEvents = [];
+  cdp.on('Runtime.consoleAPICalled', (p) => consoleEvents.push(p.args.map((a) => a.value)));
+  await cdp.send('Runtime.enable');
+  await cdp.send('Log.enable').catch(() => {});  // Log domain may not exist in M49's protocol - fine either way
+  const r = await cdp.send('Runtime.evaluate', { expression: '2 + 3', returnByValue: true });
+  assert.strictEqual(r.result.value, 5);
+  await cdp.send('Page.enable');
+  await view.loadHTML('<script>console.log("via cdp", 7)</script>');
+  await settle();
+  view.tick();
+  assert.deepStrictEqual(consoleEvents.find((e) => e[0] === 'via cdp'), ['via cdp', 7]);
+  const doc = await cdp.send('DOM.getDocument', { depth: 0 });
+  assert.strictEqual(doc.root.nodeName, '#document');
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  assert.ok(shot.data && shot.data.length > 100, 'screenshot data');
+  await assert.rejects(() => cdp.send('No.suchMethod'), (err) => err.code === -32601 && err.method === 'No.suchMethod');
+  await assert.rejects(() => cdp.send('DOM.querySelector', { nodeId: 999999, selector: 'a' }), (err) => /nodeId|not found|Could not/i.test(err.message));
+  cdp.detach();
+  assert.strictEqual(cdp.attached, false);
+  view.close();
+});
+
+test('cdp: network timing through the protocol', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  const cdp = view.devtools();
+  const requests = [];
+  cdp.on('Network.requestWillBeSent', (p) => requests.push(p.request.url));
+  await cdp.send('Network.enable');
+  await view.load(DATA('<title>n</title>hi'));
+  await settle();
+  view.tick();
+  assert.ok(requests.some((u) => u.startsWith('data:text/html')), 'request seen');
+  view.close();
+});
+
+test('tooltip event', async () => {
+  const view = new tiny.View({ width: 320, height: 200 });
+  await view.loadHTML('<div title="tip text" style="position:absolute;left:0;top:0;width:100px;height:20px">x</div>');
+  view.moveMouse(10, 10);
+  view.tick();
+  // Blink asks the client for tooltip text after a hover delay
+  for (let i = 0; i < 100 && view.tooltip === null; i++) { view.tick(); await new Promise((r) => setTimeout(r, 30)); }
+  assert.strictEqual(view.tooltip, 'tip text');
+  view.close();
+});
+
+test('remote debugging: address, target list over HTTP, view url', async () => {
+  const addr = tiny.remoteDebuggingAddress();
+  assert.ok(/^127\.0\.0\.1:\d+$/.test(addr), 'address: ' + addr);
+  const view = new tiny.View({ width: 100, height: 100 });
+  const url = view.remoteDebuggingUrl();
+  assert.ok(url.startsWith('ws://' + addr + '/devtools/page/'));
+  const res = await fetch('http://' + addr + '/json/list');
+  const list = await res.json();
+  const me = list.find((t) => t.webSocketDebuggerUrl === url);
+  assert.ok(me && me.type === 'page', 'this view is listed');
+  const version = await (await fetch('http://' + addr + '/json/version')).json();
+  assert.ok(/WebKit/i.test(version['User-Agent']) || version.Browser, 'protocol version endpoint');
+  view.close();
+});
+
+test('close: a closed view rejects calls and is reported closed', async () => {
+  const view = new tiny.View({ width: 100, height: 100 });
+  let closed = false;
+  view.on('closed', () => { closed = true; });
+  await view.loadHTML('<title>x</title>');
+  view.close();
+  assert.strictEqual(view.isClosed, true);
+  assert.strictEqual(closed, true);
+  assert.throws(() => view.eval('1'), /closed/);
+  assert.throws(() => view.load('about:blank'), /closed/);
+  view.close();  // idempotent
+});
+
+test('window: native window (headless), view borrowed, page closes it', async () => {
+  const win = new tiny.Window({ width: 400, height: 300, title: 't' });
+  const view = win.view;
+  assert.ok(win.handle > 0n, 'hwnd');
+  assert.strictEqual(view.isClosed, false);
+  assert.ok(Math.abs(view.width - 400) <= 1 && Math.abs(view.height - 300) <= 1, 'css size ' + view.width + 'x' + view.height);
+  assert.ok(view.deviceScaleFactor > 0);
+  const events = [];
+  view.on('close', () => events.push('close'));
+  win.on('closed', () => events.push('closed'));
+  view.on('closed', () => events.push('view:closed'));
+  view.bind('host', (m) => ({ echo: m }));
+  await view.loadHTML('<title>w</title><script>window.r = host("hi").echo;</script>');
+  assert.strictEqual(view.title, 'w');
+  assert.strictEqual(view.eval('window.r'), 'hi');
+  assert.strictEqual(view.textInputType, 0);
+  view.eval('window.close()');
+  await settle(50);
+  assert.deepStrictEqual(events, ['close', 'view:closed', 'closed']);
+  assert.strictEqual(win.isClosed, true);
+  assert.throws(() => win.show(), /closed/);
+});
+
+test('shutdown is final: no re-init in the same process', () => {
+  tiny.shutdown();
+  assert.strictEqual(tiny.remoteDebuggingAddress(), null);
+  assert.throws(() => tiny.init({}), /re-initialized/);
+  assert.throws(() => new tiny.View({ width: 10, height: 10 }), /re-initialized/);
+});
+
+(async () => {
+  let pass = 0, fail = 0;
+  for (const [name, fn] of tests) {
+    try {
+      await fn();
+      pass++;
+      console.log('  ok   ' + name);
+    } catch (e) {
+      fail++;
+      console.log('  FAIL ' + name + '\n       ' + (e && e.stack || e).toString().split('\n').join('\n       '));
+    }
+  }
+  console.log(`${pass}/${tests.length} passed`);
+  tiny.shutdown();
+  process.exit(fail ? 1 : 0);
+})();

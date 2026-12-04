@@ -1,0 +1,73 @@
+diff --git a/third_party/WebKit/Source/web/FrameLoaderClientImpl.cpp b/third_party/WebKit/Source/web/FrameLoaderClientImpl.cpp
+index ffe5e93..432bc64 100644
+--- a/third_party/WebKit/Source/web/FrameLoaderClientImpl.cpp
++++ b/third_party/WebKit/Source/web/FrameLoaderClientImpl.cpp
+@@ -51,6 +51,7 @@
+ #include "core/loader/HistoryItem.h"
+ #include "core/page/Page.h"
+ #include "core/page/WindowFeatures.h"
++#if !defined(TINY_NANO)
+ #include "modules/audio_output_devices/HTMLMediaElementAudioOutputDevice.h"
+ #include "modules/device_light/DeviceLightController.h"
+ #include "modules/device_orientation/DeviceMotionController.h"
+@@ -60,8 +61,11 @@
+ #include "modules/gamepad/NavigatorGamepad.h"
+ #include "modules/mediasession/MediaSession.h"
+ #include "modules/serviceworkers/NavigatorServiceWorker.h"
++#endif  // !TINY_NANO
+ #include "modules/storage/DOMWindowStorageController.h"
++#if !defined(TINY_NANO)
+ #include "modules/vr/NavigatorVRDevice.h"
++#endif  // !TINY_NANO
+ #include "platform/MIMETypeRegistry.h"
+ #include "platform/RuntimeEnabledFeatures.h"
+ #include "platform/UserGestureIndicator.h"
+@@ -153,6 +157,7 @@ void FrameLoaderClientImpl::dispatchDidClearWindowObjectInMainWorld()
+         m_webFrame->client()->didClearWindowObject(m_webFrame);
+         Document* document = m_webFrame->frame()->document();
+         if (document) {
++#if !defined(TINY_NANO)
+             DeviceMotionController::from(*document);
+             DeviceOrientationController::from(*document);
+             if (RuntimeEnabledFeatures::deviceOrientationAbsoluteEnabled())
+@@ -161,9 +166,12 @@ void FrameLoaderClientImpl::dispatchDidClearWindowObjectInMainWorld()
+                 DeviceLightController::from(*document);
+             NavigatorGamepad::from(*document);
+             NavigatorServiceWorker::from(*document);
++#endif  // !TINY_NANO
+             DOMWindowStorageController::from(*document);
++#if !defined(TINY_NANO)
+             if (RuntimeEnabledFeatures::webVREnabled())
+                 NavigatorVRDevice::from(*document);
++#endif  // !TINY_NANO
+         }
+     }
+     // FIXME: when extensions go out of process, this whole concept stops working.
+@@ -801,11 +809,15 @@ PassOwnPtr<WebMediaPlayer> FrameLoaderClientImpl::createWebMediaPlayer(
+     if (!webFrame || !webFrame->client())
+         return nullptr;
+ 
++#if !defined(TINY_NANO)
+     HTMLMediaElementEncryptedMedia& encryptedMedia = HTMLMediaElementEncryptedMedia::from(htmlMediaElement);
+     WebString sinkId(HTMLMediaElementAudioOutputDevice::sinkId(htmlMediaElement));
+     return adoptPtr(webFrame->client()->createMediaPlayer(webFrame, url,
+         client, &encryptedMedia,
+         encryptedMedia.contentDecryptionModule(), sinkId));
++#else
++    return nullptr;  /* tiny nano: no EME / media pipeline */
++#endif  // !TINY_NANO
+ }
+ 
+ PassOwnPtr<WebMediaSession> FrameLoaderClientImpl::createWebMediaSession()
+@@ -813,7 +825,11 @@ PassOwnPtr<WebMediaSession> FrameLoaderClientImpl::createWebMediaSession()
+     if (!m_webFrame->client())
+         return nullptr;
+ 
++#if !defined(TINY_NANO)
+     return adoptPtr(m_webFrame->client()->createMediaSession());
++#else
++    return nullptr;  /* tiny nano: no media session */
++#endif  // !TINY_NANO
+ }
+ 
+ ObjectContentType FrameLoaderClientImpl::objectContentType(

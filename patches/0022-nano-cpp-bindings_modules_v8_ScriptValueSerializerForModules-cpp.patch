@@ -1,0 +1,74 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/v8/ScriptValueSerializerForModules.cpp b/third_party/WebKit/Source/bindings/modules/v8/ScriptValueSerializerForModules.cpp
+index 8b22e16..e6a3095 100644
+--- a/third_party/WebKit/Source/bindings/modules/v8/ScriptValueSerializerForModules.cpp
++++ b/third_party/WebKit/Source/bindings/modules/v8/ScriptValueSerializerForModules.cpp
+@@ -7,8 +7,10 @@
+ #include "bindings/core/v8/SerializationTag.h"
+ #include "bindings/core/v8/V8Binding.h"
+ #include "bindings/modules/v8/V8CryptoKey.h"
++#if !defined(TINY_NANO)
+ #include "bindings/modules/v8/V8DOMFileSystem.h"
+ #include "modules/filesystem/DOMFileSystem.h"
++#endif  // !TINY_NANO
+ #include "public/platform/Platform.h"
+ 
+ namespace blink {
+@@ -80,6 +82,7 @@ ScriptValueSerializerForModules::ScriptValueSerializerForModules(SerializedScrip
+ 
+ ScriptValueSerializer::StateBase* ScriptValueSerializerForModules::writeDOMFileSystem(v8::Local<v8::Value> value, ScriptValueSerializer::StateBase* next)
+ {
++#if !defined(TINY_NANO)
+     DOMFileSystem* fs = V8DOMFileSystem::toImpl(value.As<v8::Object>());
+     if (!fs)
+         return 0;
+@@ -88,6 +91,9 @@ ScriptValueSerializer::StateBase* ScriptValueSerializerForModules::writeDOMFileS
+ 
+     toSerializedScriptValueWriterForModules(writer()).writeDOMFileSystem(fs->type(), fs->name(), fs->rootURL().string());
+     return 0;
++#else
++    return handleError(DataCloneError, "A FileSystem object could not be cloned.", next);
++#endif  // !TINY_NANO
+ }
+ 
+ bool ScriptValueSerializerForModules::writeCryptoKey(v8::Local<v8::Value> value)
+@@ -292,7 +298,11 @@ void SerializedScriptValueWriterForModules::doWriteKeyUsages(const WebCryptoKeyU
+ 
+ ScriptValueSerializer::StateBase* ScriptValueSerializerForModules::doSerializeValue(v8::Local<v8::Value> value, ScriptValueSerializer::StateBase* next)
+ {
++#if !defined(TINY_NANO)
+     bool isDOMFileSystem = V8DOMFileSystem::hasInstance(value, isolate());
++#else
++    const bool isDOMFileSystem = false;
++#endif  // !TINY_NANO
+     if (isDOMFileSystem || V8CryptoKey::hasInstance(value, isolate())) {
+         v8::Local<v8::Object> jsObject = value.As<v8::Object>();
+         if (jsObject.IsEmpty())
+@@ -316,10 +326,14 @@ bool SerializedScriptValueReaderForModules::read(v8::Local<v8::Value>* value, Sc
+         return false;
+     switch (tag) {
+     case DOMFileSystemTag:
++#if !defined(TINY_NANO)
+         if (!readDOMFileSystem(value))
+             return false;
+         creator.pushObjectReference(*value);
+         break;
++#else
++        return false;
++#endif  // !TINY_NANO
+     case CryptoKeyTag:
+         if (!readCryptoKey(value))
+             return false;
+@@ -342,9 +356,13 @@ bool SerializedScriptValueReaderForModules::readDOMFileSystem(v8::Local<v8::Valu
+         return false;
+     if (!readWebCoreString(&url))
+         return false;
++#if !defined(TINY_NANO)
+     DOMFileSystem* fs = DOMFileSystem::create(scriptState()->executionContext(), name, static_cast<FileSystemType>(type), KURL(ParsedURLString, url));
+     *value = toV8(fs, scriptState()->context()->Global(), isolate());
+     return !value->IsEmpty();
++#else
++    return false;
++#endif  // !TINY_NANO
+ }
+ 
+ bool SerializedScriptValueReaderForModules::readCryptoKey(v8::Local<v8::Value>* value)

@@ -1,0 +1,108 @@
+diff --git a/third_party/WebKit/Source/modules/modules.gni b/third_party/WebKit/Source/modules/modules.gni
+index d423092..b0e4560 100644
+--- a/third_party/WebKit/Source/modules/modules.gni
++++ b/third_party/WebKit/Source/modules/modules.gni
+@@ -4,6 +4,7 @@
+ 
+ # This file is gn GN version of modules.gypi.
+ 
++import("//tiny/nano_args.gni")
+ blink_modules_output_dir = "$root_gen_dir/blink/modules"
+ 
+ _gypi = exec_script(
+@@ -58,3 +59,95 @@ modules_testing_dependency_idl_files =
+ 
+ modules_testing_files = get_path_info(_gypi.modules_testing_files, "abspath")
+ modules_unittest_files = get_path_info(_gypi.modules_unittest_files, "abspath")
++
++# tiny nano: drop whole feature areas (implementation + IDL) from the modules
++# build. The list lives in //tiny/nano_modules.gni; the web/ glue files that go
++# with them are filtered in web/BUILD.gn. tiny_full never sets tiny_nano.
++# (this GN has no string_replace, so "is in module m" compares the file's
++# directory, and its parents, against modules/m and gen/blink/modules/m)
++if (tiny_nano) {
++  import("//tiny/nano_modules.gni")
++  _nano_mod_prefix = "//third_party/WebKit/Source/modules/"
++  _nano_gen_prefix = blink_modules_output_dir + "/"
++  _nano_drop = false
++  _nano_d1 = ""
++  _nano_d2 = ""
++  _nano_d3 = ""
++  _nano_keep = []
++  foreach (_f, modules_files) {
++    _nano_drop = false
++    _nano_d1 = get_path_info(_f, "dir")
++    _nano_d2 = get_path_info(_nano_d1, "dir")
++    _nano_d3 = get_path_info(_nano_d2, "dir")
++    foreach (_m, tiny_nano_excluded_modules) {
++      if (_nano_d1 == _nano_mod_prefix + _m || _nano_d2 == _nano_mod_prefix + _m || _nano_d3 == _nano_mod_prefix + _m || _nano_d1 == _nano_gen_prefix + _m || _nano_d2 == _nano_gen_prefix + _m) {
++        _nano_drop = true
++      }
++    }
++    if (!_nano_drop) {
++      _nano_keep += [ _f ]
++    }
++  }
++  modules_files = []
++  modules_files = _nano_keep
++  _nano_keep = []
++  foreach (_f, modules_idl_files) {
++    _nano_drop = false
++    _nano_d1 = get_path_info(_f, "dir")
++    foreach (_m, tiny_nano_excluded_modules) {
++      if (_nano_d1 == _nano_mod_prefix + _m) {
++        _nano_drop = true
++      }
++    }
++    if (!_nano_drop) {
++      _nano_keep += [ _f ]
++    }
++  }
++  modules_idl_files = []
++  modules_idl_files = _nano_keep
++  _nano_keep = []
++  foreach (_f, modules_dictionary_idl_files) {
++    _nano_drop = false
++    _nano_d1 = get_path_info(_f, "dir")
++    foreach (_m, tiny_nano_excluded_modules) {
++      if (_nano_d1 == _nano_mod_prefix + _m) {
++        _nano_drop = true
++      }
++    }
++    if (!_nano_drop) {
++      _nano_keep += [ _f ]
++    }
++  }
++  modules_dictionary_idl_files = []
++  modules_dictionary_idl_files = _nano_keep
++  _nano_keep = []
++  foreach (_f, modules_dependency_idl_files) {
++    _nano_drop = false
++    _nano_d1 = get_path_info(_f, "dir")
++    foreach (_m, tiny_nano_excluded_modules) {
++      if (_nano_d1 == _nano_mod_prefix + _m) {
++        _nano_drop = true
++      }
++    }
++    if (!_nano_drop) {
++      _nano_keep += [ _f ]
++    }
++  }
++  modules_dependency_idl_files = []
++  modules_dependency_idl_files = _nano_keep
++  _nano_keep = []
++  foreach (_f, modules_event_idl_files) {
++    _nano_drop = false
++    _nano_d1 = get_path_info(_f, "dir")
++    foreach (_m, tiny_nano_excluded_modules) {
++      if (_nano_d1 == _nano_mod_prefix + _m) {
++        _nano_drop = true
++      }
++    }
++    if (!_nano_drop) {
++      _nano_keep += [ _f ]
++    }
++  }
++  modules_event_idl_files = []
++  modules_event_idl_files = _nano_keep
++}

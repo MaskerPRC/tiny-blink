@@ -1,0 +1,135 @@
+diff --git a/third_party/WebKit/Source/web/WebLocalFrameImpl.cpp b/third_party/WebKit/Source/web/WebLocalFrameImpl.cpp
+index 3225ae5..ff8550a 100644
+--- a/third_party/WebKit/Source/web/WebLocalFrameImpl.cpp
++++ b/third_party/WebKit/Source/web/WebLocalFrameImpl.cpp
+@@ -155,6 +155,7 @@
+ #include "core/paint/TransformRecorder.h"
+ #include "core/timing/DOMWindowPerformance.h"
+ #include "core/timing/Performance.h"
++#if !defined(TINY_NANO)
+ #include "modules/app_banner/AppBannerController.h"
+ #include "modules/audio_output_devices/AudioOutputDeviceClient.h"
+ #include "modules/bluetooth/BluetoothSupplement.h"
+@@ -167,6 +168,7 @@
+ #include "modules/vr/VRController.h"
+ #include "modules/wake_lock/ScreenWakeLock.h"
+ #include "modules/webusb/USBController.h"
++#endif  // !TINY_NANO
+ #include "platform/ScriptForbiddenScope.h"
+ #include "platform/TraceEvent.h"
+ #include "platform/UserGestureIndicator.h"
+@@ -220,14 +222,18 @@
+ #include "public/web/WebTreeScopeType.h"
+ #include "skia/ext/platform_canvas.h"
+ #include "web/AssociatedURLLoader.h"
++#if !defined(TINY_NANO)
+ #include "web/AudioOutputDeviceClientImpl.h"
++#endif  // !TINY_NANO
+ #include "web/CompositionUnderlineVectorBuilder.h"
+ #include "web/FindInPageCoordinates.h"
++#if !defined(TINY_NANO)
+ #include "web/GeolocationClientProxy.h"
+ #include "web/LocalFileSystemClient.h"
+ #include "web/MIDIClientProxy.h"
+ #include "web/NavigatorContentUtilsClientImpl.h"
+ #include "web/NotificationPermissionClientImpl.h"
++#endif  // !TINY_NANO
+ #include "web/RemoteBridgeFrameOwner.h"
+ #include "web/SharedWorkerRepositoryClientImpl.h"
+ #include "web/SuspendableScriptExecutor.h"
+@@ -1696,8 +1702,10 @@ WebLocalFrameImpl::WebLocalFrameImpl(WebTreeScopeType scope, WebFrameClient* cli
+     , m_autofillClient(0)
+     , m_contentSettingsClient(0)
+     , m_inputEventsScaleFactorForEmulation(1)
++#if !defined(TINY_NANO)
+     , m_userMediaClientImpl(this)
+     , m_geolocationClientProxy(GeolocationClientProxy::create(client ? client->geolocationClient() : 0))
++#endif  // !TINY_NANO
+     , m_webDevToolsFrontend(0)
+ #if ENABLE(OILPAN)
+     , m_selfKeepAlive(this)
+@@ -1732,7 +1740,9 @@ DEFINE_TRACE(WebLocalFrameImpl)
+     visitor->trace(m_devToolsAgent);
+     visitor->trace(m_textFinder);
+     visitor->trace(m_printContext);
++#if !defined(TINY_NANO)
+     visitor->trace(m_geolocationClientProxy);
++#endif  // !TINY_NANO
+     visitor->template registerWeakMembers<WebFrame, &WebFrame::clearWeakFrames>(this);
+     WebFrame::traceFrames(visitor, this);
+     WebFrameImplBase::trace(visitor);
+@@ -1745,33 +1755,50 @@ void WebLocalFrameImpl::setCoreFrame(PassRefPtrWillBeRawPtr<LocalFrame> frame)
+ 
+     // FIXME: we shouldn't add overhead to every frame by registering these objects when they're not used.
+     if (m_frame) {
++        #if !defined(TINY_NANO)
+         if (m_client)
+             providePushControllerTo(*m_frame, m_client->pushClient());
+-
+-        provideNotificationPermissionClientTo(*m_frame, NotificationPermissionClientImpl::create());
++                provideNotificationPermissionClientTo(*m_frame, NotificationPermissionClientImpl::create());
+         provideUserMediaTo(*m_frame, &m_userMediaClientImpl);
+         provideGeolocationTo(*m_frame, m_geolocationClientProxy.get());
+         m_geolocationClientProxy->setController(GeolocationController::from(m_frame.get()));
+         provideMIDITo(*m_frame, MIDIClientProxy::create(m_client ? m_client->webMIDIClient() : nullptr));
+         provideLocalFileSystemTo(*m_frame, LocalFileSystemClient::create());
+         provideNavigatorContentUtilsTo(*m_frame, NavigatorContentUtilsClientImpl::create(this));
++#endif  // !TINY_NANO
+ 
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::webBluetoothEnabled())
+             BluetoothSupplement::provideTo(*m_frame, m_client ? m_client->bluetooth() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::screenOrientationEnabled())
+             ScreenOrientationController::provideTo(*m_frame, m_client ? m_client->webScreenOrientationClient() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::presentationEnabled())
+             PresentationController::provideTo(*m_frame, m_client ? m_client->presentationClient() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::permissionsEnabled())
+             PermissionController::provideTo(*m_frame, m_client ? m_client->permissionClient() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::webUSBEnabled())
+             USBController::provideTo(*m_frame, m_client ? m_client->usbClient() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::webVREnabled())
+             VRController::provideTo(*m_frame, m_client ? m_client->webVRClient() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::wakeLockEnabled())
+             ScreenWakeLock::provideTo(*m_frame, m_client ? m_client->wakeLockClient() : nullptr);
++        #endif  // !TINY_NANO
++        #if !defined(TINY_NANO)
+         if (RuntimeEnabledFeatures::audioOutputDevicesEnabled())
+             provideAudioOutputDeviceClientTo(*m_frame, AudioOutputDeviceClientImpl::create());
++        #endif  // !TINY_NANO
+     }
+ }
+ 
+@@ -2173,9 +2200,11 @@ void WebLocalFrameImpl::sendOrientationChangeEvent()
+     if (!frame())
+         return;
+ 
++#if !defined(TINY_NANO)  // tiny nano: no screen_orientation module
+     // Screen Orientation API
+     if (ScreenOrientationController::from(*frame()))
+         ScreenOrientationController::from(*frame())->notifyOrientationChanged();
++#endif  // !TINY_NANO
+ 
+     // Legacy window.orientation API
+     if (RuntimeEnabledFeatures::orientationEventEnabled() && frame()->domWindow())
+@@ -2187,7 +2216,9 @@ void WebLocalFrameImpl::willShowInstallBannerPrompt(int requestId, const WebVect
+     if (!RuntimeEnabledFeatures::appBannerEnabled() || !frame())
+         return;
+ 
++#if !defined(TINY_NANO)
+     AppBannerController::willShowInstallBannerPrompt(requestId, client()->appBannerClient(), frame(), platforms, reply);
++#endif  // !TINY_NANO
+ }
+ 
+ void WebLocalFrameImpl::requestRunTask(WebSuspendableTask* task) const

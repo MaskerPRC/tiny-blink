@@ -1,0 +1,26 @@
+diff --git a/third_party/WebKit/Source/core/inspector/ScriptArguments.cpp b/third_party/WebKit/Source/core/inspector/ScriptArguments.cpp
+index 242ac29..6ca8326 100644
+--- a/third_party/WebKit/Source/core/inspector/ScriptArguments.cpp
++++ b/third_party/WebKit/Source/core/inspector/ScriptArguments.cpp
+@@ -201,4 +201,21 @@ bool ScriptArguments::getFirstArgumentAsString(String& result) const
+     return true;
+ }
+ 
++bool ScriptArguments::getAllArgumentsAsString(String& result) const
++{
++    if (!argumentCount())
++        return false;
++    ScriptState::Scope scope(m_scriptState.get());
++    StringBuilder builder;
++    for (size_t i = 0; i < argumentCount(); ++i) {
++        const ScriptValue& value = argumentAt(i);
++        String part = V8ValueStringBuilder::toString(value.v8Value(), value.isolate());
++        if (i)
++            builder.append(' ');
++        builder.append(part);
++    }
++    result = builder.toString();
++    return true;
++}
++
+ } // namespace blink

@@ -1,0 +1,24 @@
+diff --git a/third_party/WebKit/Source/web/WebViewImpl.h b/third_party/WebKit/Source/web/WebViewImpl.h
+index cc4c325..02fb297 100644
+--- a/third_party/WebKit/Source/web/WebViewImpl.h
++++ b/third_party/WebKit/Source/web/WebViewImpl.h
+@@ -57,7 +57,9 @@
+ #include "web/ContextMenuClientImpl.h"
+ #include "web/DragClientImpl.h"
+ #include "web/EditorClientImpl.h"
++#if !defined(TINY_NANO)
+ #include "web/MediaKeysClientImpl.h"
++#endif  // !TINY_NANO
+ #include "web/PageWidgetDelegate.h"
+ #include "web/SpellCheckerClientImpl.h"
+ #include "web/StorageClientImpl.h"
+@@ -742,7 +744,9 @@ private:
+     bool m_matchesHeuristicsForGpuRasterization;
+     static const WebInputEvent* m_currentInputEvent;
+ 
++#if !defined(TINY_NANO)
+     MediaKeysClientImpl m_mediaKeysClientImpl;
++#endif  // !TINY_NANO
+     OwnPtr<WebActiveGestureAnimation> m_gestureAnimation;
+     WebPoint m_positionOnFlingStart;
+     WebPoint m_globalPositionOnFlingStart;

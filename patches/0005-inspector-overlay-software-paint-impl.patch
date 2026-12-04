@@ -1,0 +1,72 @@
+diff --git a/third_party/WebKit/Source/web/InspectorOverlay.cpp b/third_party/WebKit/Source/web/InspectorOverlay.cpp
+index 5246e80..f33bab4 100644
+--- a/third_party/WebKit/Source/web/InspectorOverlay.cpp
++++ b/third_party/WebKit/Source/web/InspectorOverlay.cpp
+@@ -47,11 +47,15 @@
+ #include "core/loader/FrameLoadRequest.h"
+ #include "core/page/ChromeClient.h"
+ #include "core/page/Page.h"
++#include "core/paint/TransformRecorder.h"
+ #include "platform/JSONValues.h"
+ #include "platform/ScriptForbiddenScope.h"
++#include "platform/geometry/IntRect.h"
+ #include "platform/graphics/GraphicsContext.h"
+ #include "platform/graphics/paint/CullRect.h"
+ #include "platform/graphics/paint/DisplayItemCacheSkipper.h"
++#include "platform/graphics/paint/SkPictureBuilder.h"
++#include "platform/transforms/AffineTransform.h"
+ #include "public/platform/Platform.h"
+ #include "public/platform/WebData.h"
+ #include "web/PageOverlay.h"
+@@ -185,6 +189,7 @@ InspectorOverlay::InspectorOverlay(WebViewImpl* webViewImpl)
+     , m_inLayout(false)
+     , m_needsUpdate(false)
+     , m_inspectMode(InspectorDOMAgent::NotSearching)
++    , m_updateGeneration(0)
+ {
+ }
+ 
+@@ -356,6 +361,35 @@ void InspectorOverlay::highlightQuad(PassOwnPtr<FloatQuad> quad, const Inspector
+     scheduleUpdate();
+ }
+ 
++bool InspectorOverlay::hasVisibleContent()
++{
++    return !isEmpty();
++}
++
++void InspectorOverlay::paintSoftware(WebCanvas* canvas, const IntRect& rect, float deviceScaleFactor)
++{
++    if (isEmpty() || rect.isEmpty())
++        return;
++    LocalFrame& root = *overlayMainFrame();
++    FrameView* view = root.view();
++    if (!view || view->needsLayout())
++        return;
++    // Painted like PageWidgetDelegate paints the main page: recorded at CSS
++    // px into a picture scaled by the device scale factor, then played back.
++    SkPictureBuilder pictureBuilder(rect);
++    {
++        GraphicsContext& paintContext = pictureBuilder.context();
++        paintContext.setDeviceScaleFactor(deviceScaleFactor);
++        AffineTransform scale;
++        scale.scale(deviceScaleFactor);
++        TransformRecorder scaleRecorder(paintContext, root, scale);
++        // Skip cache because the following paint may conflict with the view's real painting.
++        DisplayItemCacheSkipper cacheSkipper(paintContext);
++        view->paint(paintContext, CullRect(IntRect(0, 0, view->width(), view->height())));
++    }
++    pictureBuilder.endRecording()->playback(canvas);
++}
++
+ bool InspectorOverlay::isEmpty()
+ {
+     if (m_suspendCount)
+@@ -366,6 +400,7 @@ bool InspectorOverlay::isEmpty()
+ 
+ void InspectorOverlay::scheduleUpdate()
+ {
++    ++m_updateGeneration;
+     if (isEmpty()) {
+         if (m_pageOverlay)
+             m_pageOverlay.clear();

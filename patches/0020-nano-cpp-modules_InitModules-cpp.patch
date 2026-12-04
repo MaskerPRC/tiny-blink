@@ -1,0 +1,45 @@
+diff --git a/third_party/WebKit/Source/modules/InitModules.cpp b/third_party/WebKit/Source/modules/InitModules.cpp
+index a27776f..deae710 100644
+--- a/third_party/WebKit/Source/modules/InitModules.cpp
++++ b/third_party/WebKit/Source/modules/InitModules.cpp
+@@ -14,10 +14,12 @@
+ #include "modules/IndexedDBNames.h"
+ #include "modules/accessibility/AXObjectCacheImpl.h"
+ #include "modules/canvas2d/CanvasRenderingContext2D.h"
++#if !defined(TINY_NANO)
+ #include "modules/filesystem/DraggedIsolatedFileSystemImpl.h"
+ #include "modules/webdatabase/DatabaseManager.h"
+ #include "modules/webgl/WebGL2RenderingContext.h"
+ #include "modules/webgl/WebGLRenderingContext.h"
++#endif  // !TINY_NANO
+ 
+ namespace blink {
+ 
+@@ -37,21 +39,27 @@ void ModulesInitializer::init()
+     ModuleBindingsInitializer::init();
+     IndexedDBNames::init();
+     AXObjectCache::init(AXObjectCacheImpl::create);
++#if !defined(TINY_NANO)
+     DraggedIsolatedFileSystem::init(DraggedIsolatedFileSystemImpl::prepareForDataObject);
++#endif  // !TINY_NANO
+ 
+     CoreInitializer::init();
+ 
+     // Canvas context types must be registered with the HTMLCanvasElement.
+     HTMLCanvasElement::registerRenderingContextFactory(adoptPtr(new CanvasRenderingContext2D::Factory()));
++#if !defined(TINY_NANO)
+     HTMLCanvasElement::registerRenderingContextFactory(adoptPtr(new WebGLRenderingContext::Factory()));
+     HTMLCanvasElement::registerRenderingContextFactory(adoptPtr(new WebGL2RenderingContext::Factory()));
++#endif  // !TINY_NANO
+ 
+     ASSERT(isInitialized());
+ }
+ 
+ void ModulesInitializer::terminateThreads()
+ {
++#if !defined(TINY_NANO)
+     DatabaseManager::terminateDatabaseThread();
++#endif  // !TINY_NANO
+ }
+ 
+ } // namespace blink

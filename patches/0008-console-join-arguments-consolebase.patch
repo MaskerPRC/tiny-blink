@@ -1,0 +1,18 @@
+diff --git a/third_party/WebKit/Source/core/frame/ConsoleBase.cpp b/third_party/WebKit/Source/core/frame/ConsoleBase.cpp
+index 0fec692..c87d1ff 100644
+--- a/third_party/WebKit/Source/core/frame/ConsoleBase.cpp
++++ b/third_party/WebKit/Source/core/frame/ConsoleBase.cpp
+@@ -217,8 +217,11 @@ void ConsoleBase::internalAddMessage(MessageType type, MessageLevel level, Scrip
+     if (scriptState && !scriptState->contextIsValid())
+         arguments.clear();
+     String message;
+-    if (arguments)
+-        arguments->getFirstArgumentAsString(message);
++    if (arguments) {
++        /* embedders see only ConsoleMessage::text through didAddMessageToConsole:
++         * give them every argument, not just the first (tiny) */
++        arguments->getAllArgumentsAsString(message);
++    }
+     RefPtrWillBeRawPtr<ConsoleMessage> consoleMessage = ConsoleMessage::create(ConsoleAPIMessageSource, level, message);
+     consoleMessage->setType(type);
+     consoleMessage->setScriptState(scriptState);

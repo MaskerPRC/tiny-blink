@@ -1,0 +1,57 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/v8/BUILD.gn b/third_party/WebKit/Source/bindings/modules/v8/BUILD.gn
+index 7b60ccb..2a65e77 100644
+--- a/third_party/WebKit/Source/bindings/modules/v8/BUILD.gn
++++ b/third_party/WebKit/Source/bindings/modules/v8/BUILD.gn
+@@ -5,6 +5,7 @@
+ import("//third_party/WebKit/Source/bindings/modules/v8/generated.gni")
+ import("//third_party/WebKit/Source/bindings/scripts/scripts.gni")
+ import("//third_party/WebKit/Source/modules/modules.gni")
++import("//tiny/nano_args.gni")
+ 
+ visibility = [ "//third_party/WebKit/*" ]
+ 
+@@ -50,8 +51,13 @@ idl_impl("bindings_modules_impl_generated") {
+ idl_compiler("bindings_modules_v8_generated_partial_individual") {
+   # Note in GYP this is modules_interface_idl_files but this variable is just
+   # defined to modules_definition_idl_files.
+-  sources = core_idl_with_modules_dependency_files +
+-            webcore_testing_idl_with_modules_dependency_files
++  if (tiny_nano) {
++    sources = core_idl_with_modules_partial_files +
++              webcore_testing_idl_with_modules_dependency_files
++  } else {
++    sources = core_idl_with_modules_dependency_files +
++              webcore_testing_idl_with_modules_dependency_files
++  }
+   output_dir = bindings_modules_v8_output_dir
+   output_name_suffix = "Partial"
+   target_component = "modules"
+@@ -60,7 +66,11 @@ idl_compiler("bindings_modules_v8_generated_partial_individual") {
+ # bindings_modules_generated_aggregate in modules/v8/generated.gyp
+ aggregate_generated_bindings(
+     "bindings_modules_v8_generated_partial_aggregate") {
+-  sources = core_idl_with_modules_dependency_files
++  if (tiny_nano) {
++    sources = core_idl_with_modules_partial_files
++  } else {
++    sources = core_idl_with_modules_dependency_files
++  }
+   component_dir = "modules"
+   outputs = bindings_modules_generated_partial_aggregate_files
+ }
+@@ -77,8 +87,13 @@ action("bindings_modules_v8_generated_init_partial") {
+   ]
+ 
+   # Put the IDL file list in a response file to avoid command-line limits.
+-  response_file_contents =
+-      rebase_path(core_idl_with_modules_dependency_files, root_build_dir)
++  if (tiny_nano) {
++    response_file_contents =
++        rebase_path(core_idl_with_modules_partial_files, root_build_dir)
++  } else {
++    response_file_contents =
++        rebase_path(core_idl_with_modules_dependency_files, root_build_dir)
++  }
+ 
+   args = [
+     "--idl-files-list",

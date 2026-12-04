@@ -1,0 +1,26 @@
+diff --git a/third_party/WebKit/Source/web/WebLeakDetector.cpp b/third_party/WebKit/Source/web/WebLeakDetector.cpp
+index a77a8ee..0a86f61 100644
+--- a/third_party/WebKit/Source/web/WebLeakDetector.cpp
++++ b/third_party/WebKit/Source/web/WebLeakDetector.cpp
+@@ -39,7 +39,9 @@
+ #include "core/inspector/InstanceCounters.h"
+ #include "core/layout/LayoutObject.h"
+ #include "core/workers/WorkerThread.h"
++#if !defined(TINY_NANO)
+ #include "modules/webaudio/AudioNode.h"
++#endif  // !TINY_NANO
+ #include "platform/Timer.h"
+ #include "public/web/WebDocument.h"
+ #include "public/web/WebLocalFrame.h"
+@@ -129,7 +131,11 @@ void WebLeakDetectorImpl::delayedReport(Timer<WebLeakDetectorImpl>*)
+     ASSERT(m_client);
+ 
+     WebLeakDetectorClient::Result result;
++#if !defined(TINY_NANO)
+     result.numberOfLiveAudioNodes = InstanceCounters::counterValue(InstanceCounters::AudioHandlerCounter);
++#else
++    result.numberOfLiveAudioNodes = 0;
++#endif  // !TINY_NANO
+     result.numberOfLiveDocuments = InstanceCounters::counterValue(InstanceCounters::DocumentCounter);
+     result.numberOfLiveNodes = InstanceCounters::counterValue(InstanceCounters::NodeCounter);
+     result.numberOfLiveLayoutObjects = InstanceCounters::counterValue(InstanceCounters::LayoutObjectCounter);

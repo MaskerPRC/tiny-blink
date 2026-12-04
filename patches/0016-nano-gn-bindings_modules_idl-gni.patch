@@ -1,0 +1,41 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/idl.gni b/third_party/WebKit/Source/bindings/modules/idl.gni
+index 8230831..6343c5e 100644
+--- a/third_party/WebKit/Source/bindings/modules/idl.gni
++++ b/third_party/WebKit/Source/bindings/modules/idl.gni
+@@ -5,6 +5,7 @@
+ import("//third_party/WebKit/Source/bindings/core/idl.gni")
+ import("//third_party/WebKit/Source/bindings/modules/modules.gni")
+ import("//third_party/WebKit/Source/modules/modules.gni")
++import("//tiny/nano_args.gni")
+ 
+ # IDL file lists; see: http://www.chromium.org/developers/web-idl-interfaces
+ 
+@@ -42,3 +43,28 @@ modules_all_dependency_idl_files =
+ # in IDL dependency computation, and count as build dependencies
+ all_dependency_idl_files =
+     core_all_dependency_idl_files + modules_all_dependency_idl_files
++
++# tiny nano: core interfaces that still have a partial / implements in the
++# modules nanoblink keeps (the other entries of core.gypi's
++# core_idl_with_modules_dependency_files belong to dropped modules; the V8
++# code generator fails on a core file whose partials are all gone).
++if (tiny_nano) {
++  tiny_nano_partial_core_interfaces = [
++    "MouseEvent",
++    "Touch",
++    "Navigator",
++    "Window",
++    "WorkerGlobalScope",
++    "WorkerNavigator",
++  ]
++  core_idl_with_modules_partial_files = []
++  foreach (_f, core_idl_with_modules_dependency_files) {
++    foreach (_n, tiny_nano_partial_core_interfaces) {
++      if (get_path_info(_f, "name") == _n) {
++        core_idl_with_modules_partial_files += [ _f ]
++      }
++    }
++  }
++} else {
++  core_idl_with_modules_partial_files = core_idl_with_modules_dependency_files
++}

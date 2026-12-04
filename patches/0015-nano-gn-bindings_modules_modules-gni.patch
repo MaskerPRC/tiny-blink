@@ -1,0 +1,39 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/modules.gni b/third_party/WebKit/Source/bindings/modules/modules.gni
+index 19ea7d3..47843c1 100644
+--- a/third_party/WebKit/Source/bindings/modules/modules.gni
++++ b/third_party/WebKit/Source/bindings/modules/modules.gni
+@@ -5,6 +5,7 @@
+ # FIXME: factor out bindings_core http://crbug.com/358074
+ import("//third_party/WebKit/Source/bindings/bindings.gni")
+ import("//third_party/WebKit/Source/modules/modules.gni")
++import("//tiny/nano_args.gni")
+ 
+ bindings_modules_output_dir = "$bindings_output_dir/modules"
+ 
+@@ -12,6 +13,11 @@ modules_core_global_constructors_original_interfaces = [
+   "CompositorWorkerGlobalScope",
+   "ServiceWorkerGlobalScope",
+ ]
++if (tiny_nano) {
++  # tiny nano: no service / compositor workers, so no global constructors for them
++  modules_core_global_constructors_original_interfaces = []
++  modules_core_global_constructors_original_interfaces = []
++}
+ 
+ modules_global_constructors_original_interfaces = [
+   "Window",
+@@ -20,6 +26,14 @@ modules_global_constructors_original_interfaces = [
+   "ServiceWorkerGlobalScope",
+   "SharedWorkerGlobalScope",
+ ]
++if (tiny_nano) {
++  modules_global_constructors_original_interfaces = []
++  modules_global_constructors_original_interfaces = [
++    "Window",
++    "DedicatedWorkerGlobalScope",
++    "SharedWorkerGlobalScope",
++  ]
++}
+ 
+ modules_core_global_constructors_generated_idl_files = []
+ foreach(interface, modules_core_global_constructors_original_interfaces) {

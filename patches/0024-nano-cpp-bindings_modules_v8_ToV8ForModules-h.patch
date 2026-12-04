@@ -1,0 +1,30 @@
+diff --git a/third_party/WebKit/Source/bindings/modules/v8/ToV8ForModules.h b/third_party/WebKit/Source/bindings/modules/v8/ToV8ForModules.h
+index add7257..3fffb74 100644
+--- a/third_party/WebKit/Source/bindings/modules/v8/ToV8ForModules.h
++++ b/third_party/WebKit/Source/bindings/modules/v8/ToV8ForModules.h
+@@ -7,7 +7,9 @@
+ 
+ #include "bindings/core/v8/V8Binding.h"
+ #include "modules/ModulesExport.h"
++#if !defined(TINY_NANO)
+ #include "modules/webdatabase/sqlite/SQLValue.h"
++#endif  // !TINY_NANO
+ 
+ namespace blink {
+ 
+@@ -15,6 +17,7 @@ class IDBAny;
+ class IDBKey;
+ class IDBKeyPath;
+ 
++#if !defined(TINY_NANO)  // tiny nano: no webdatabase module
+ inline v8::Local<v8::Value> toV8(const SQLValue& sqlValue, v8::Local<v8::Object> creationContext, v8::Isolate* isolate)
+ {
+     switch (sqlValue.type()) {
+@@ -28,6 +31,7 @@ inline v8::Local<v8::Value> toV8(const SQLValue& sqlValue, v8::Local<v8::Object>
+     ASSERT_NOT_REACHED();
+     return v8::Local<v8::Value>();
+ }
++#endif  // !TINY_NANO
+ 
+ v8::Local<v8::Value> toV8(const IDBKeyPath&, v8::Local<v8::Object> creationContext, v8::Isolate*);
+ MODULES_EXPORT v8::Local<v8::Value> toV8(const IDBKey*, v8::Local<v8::Object> creationContext, v8::Isolate*);

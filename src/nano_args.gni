@@ -1,0 +1,11 @@
+# nanoblink build switch. Shared by tiny/BUILD.gn and the Blink GN files the
+# nano patches touch (modules.gni, web/BUILD.gn, bindings/...): a declare_args()
+# value is only in scope for the file that declares it and its importers, so
+# every file that tests tiny_nano imports this one. Synced from src/ by
+# tools/sync_src.py.
+#
+# false = out/smoke, the full kernel (tiny_full.dll)
+# true  = out/nano, the trimmed kernel (tiny_nano.dll, docs/00 M10)
+declare_args() {
+  tiny_nano = false
+}

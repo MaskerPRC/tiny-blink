@@ -1,0 +1,52 @@
+--- a/build/toolchain/win/setup_toolchain.py	2026-11-13 09:23:10.874193200 +0800
++++ b/build/toolchain/win/setup_toolchain.py	2026-11-13 13:02:46.819119800 +0800
+@@ -142,6 +142,25 @@
+     if popen.returncode != 0:
+       raise Exception('"%s" failed with error %d' % (args, popen.returncode))
+     env = _ExtractImportantEnvironment(variables)
++
++    # tany-blink patch 0001: VS2015-era cl cannot consume the newest Win10 SDK
++    # UCRT (vcvarsall always picks the newest installed, e.g. 10.0.26100, and
++    # VS2015 vcvarsall.bat takes no sdk-version argument). M49 also needs a
++    # FULL Win10 SDK first: base/ uses WinRT APIs (IUIViewSettings) that only
++    # exist in the Win10 winrt headers, and the 8.1 headers must not shadow
++    # them. Rewrite Kits\10 paths to an era-correct SDK and let that SDK's
++    # dirs take the lead position. Override via TINY_WIN10_SDK_VERSION;
++    # set TINY_WIN10_SDK_VERSION=0 to disable pinning entirely.
++    import re as _re
++    _pinned_sdk = os.environ.get('TINY_WIN10_SDK_VERSION', '10.0.10240.0')
++    _pin_active = _pinned_sdk != '0'
++    if _pin_active:
++      for _var in ('INCLUDE', 'LIB', 'LIBPATH'):
++        if _var in env:
++          env[_var] = _re.sub(
++              r'(Windows Kits\\10\\(?:include|lib)\\)\d+\.\d+\.\d{5}\.0',
++              lambda _m: _m.group(1) + _pinned_sdk, env[_var])
++
+     env['PATH'] = runtime_dirs + ';' + env['PATH']
+ 
+     if cpu == target_cpu:
+@@ -154,12 +173,22 @@
+     # and the SDK one is newer and the SDK uses some newer features from it not
+     # present in the Visual Studio one.
+ 
+-    if win_sdk_path:
++    if win_sdk_path and not _pin_active:
+       additional_includes = ('{sdk_dir}\\Include\\shared;' +
+                              '{sdk_dir}\\Include\\um;' +
+                              '{sdk_dir}\\Include\\winrt;').format(
+                                   sdk_dir=win_sdk_path)
+       env['INCLUDE'] = additional_includes + env['INCLUDE']
++    elif _pin_active:
++      # SDK include dirs must come first (sal.h), but use the pinned Win10
++      # SDK's dirs instead of the 8.1 ones, so its newer winrt/um headers
++      # are not shadowed.
++      _m = _re.search(r'([^;]+Windows Kits\\10\\include\\' +
++                      _re.escape(_pinned_sdk) + r'\\)shared', env['INCLUDE'])
++      if _m:
++        _sdk_base = _m.group(1)
++        env['INCLUDE'] = (_sdk_base + 'shared;' + _sdk_base + 'um;' +
++                          _sdk_base + 'winrt;') + env['INCLUDE']
+     env_block = _FormatAsEnvironmentBlock(env)
+     with open('environment.' + cpu, 'wb') as f:
+       f.write(env_block)

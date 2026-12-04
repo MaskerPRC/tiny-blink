@@ -1,0 +1,15 @@
+--- a/build/config/compiler/BUILD.gn	2026-11-13 09:48:12.781009000 +0800
++++ b/build/config/compiler/BUILD.gn	2026-11-13 09:48:12.822999800 +0800
+@@ -665,6 +665,12 @@
+     cflags += [
+       # Warnings permanently disabled:
+ 
++      # C4819: the file contains a character that cannot be represented in
++      #        the current code page (e.g. UTF-8 spec notation in comments
++      #        on a cp936/GBK locale machine). Harmless for codegen.
++      #        VS2015 RTM cl has no /utf-8, so disable globally instead.
++      "/wd4819",
++
+       # C4091: 'typedef ': ignored on left of 'X' when no variable is
+       #                    declared.
+       # This happens in a number of Windows headers. Dumb.

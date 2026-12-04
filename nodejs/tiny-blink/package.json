@@ -1,0 +1,24 @@
+{
+  "name": "tiny-blink",
+  "version": "0.3.0",
+  "description": "Blink + V8 (Chromium 49) HTML GUI kernel for Node.js: offscreen views, CDP DevTools, native windows",
+  "main": "index.js",
+  "private": true,
+  "gypfile": true,
+  "scripts": {
+    "install": "node-gyp rebuild",
+    "build": "node-gyp build",
+    "rebuild": "node-gyp rebuild",
+    "test": "node test/run.js",
+    "example:screenshot": "node examples/screenshot.js",
+    "example:scrape": "node examples/dom-scrape.js",
+    "example:devtools": "node examples/devtools.js",
+    "example:window": "node examples/window.js"
+  },
+  "engines": {
+    "node": ">=16.11"
+  },
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "license": "BSD-3-Clause"
+}

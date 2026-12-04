@@ -1,0 +1,15 @@
+diff --git a/third_party/WebKit/Source/web/WebPagePopupImpl.cpp b/third_party/WebKit/Source/web/WebPagePopupImpl.cpp
+index 541a278..85ad88d 100644
+--- a/third_party/WebKit/Source/web/WebPagePopupImpl.cpp
++++ b/third_party/WebKit/Source/web/WebPagePopupImpl.cpp
+@@ -252,6 +252,10 @@ bool WebPagePopupImpl::initializePage()
+     // FIXME: Should we support enabling a11y while a popup is shown?
+     m_page->settings().setAccessibilityEnabled(m_webView->page()->settings().accessibilityEnabled());
+     m_page->settings().setScrollAnimatorEnabled(m_webView->page()->settings().scrollAnimatorEnabled());
++    // An embedder that runs without a compositor (settings->acceleratedCompositingEnabled
++    // == false on its views) has no compositorSupport() either: a popup page that kept
++    // the default would create a GraphicsLayer and null-deref on the first layout.
++    m_page->settings().setAcceleratedCompositingEnabled(m_webView->page()->settings().acceleratedCompositingEnabled());
+ 
+     provideContextFeaturesTo(*m_page, adoptPtr(new PagePopupFeaturesClient()));
+     DEFINE_STATIC_LOCAL(OwnPtrWillBePersistent<FrameLoaderClient>, emptyFrameLoaderClient, (EmptyFrameLoaderClient::create()));
