@@ -29,6 +29,9 @@ static const wchar_t* kClassName = L"tiny_web_window";
 static const UINT kTickTimerId = 1;
 static const UINT kTickMs = 15;  /* ~60fps pump ceiling */
 static const int kCursorTypeNone = 37;  /* blink::WebCursorInfo::TypeNone */
+/* the page called window.close() and the host did not stop it: destroyed
+ * without asking on_window_closing, which is for the user's X */
+static const UINT kMsgPageClose = WM_APP + 1;
 
 std::wstring Utf8ToWide(const char* s) {
   if (!s || !*s) return std::wstring();
@@ -53,12 +56,14 @@ TinyWebWindow* WindowFromHwnd(HWND hwnd) {
   return reinterpret_cast<TinyWebWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 }
 
-/* is the callback present in this delegate version and set? */
+/* is the callback present in this delegate version and set? (size first: a
+ * delegate that predates the field does not have those bytes to read) */
 static bool Has(const TinyWebViewDelegate* d, size_t offset) {
   return d && d->struct_size >= offset + sizeof(void*);
 }
-#define HAS(field) (win->user_delegate && win->user_delegate->field && \
-                   Has(win->user_delegate, offsetof(TinyWebViewDelegate, field)))
+#define HAS(field) (win->user_delegate && \
+                   Has(win->user_delegate, offsetof(TinyWebViewDelegate, field)) && \
+                   win->user_delegate->field)
 #define FORWARD(field, ...) \
   do { \
     if (HAS(field)) win->user_delegate->field(win->user_delegate->user, __VA_ARGS__); \
@@ -164,7 +169,7 @@ static void WdLoadError(void* user, const char* url, int provisional, int code,
 static void WdClose(void* user) {
   TinyWebWindow* win = static_cast<TinyWebWindow*>(user);
   FORWARD(on_close);
-  if (win->hwnd) PostMessageW(win->hwnd, WM_CLOSE, 0, 0);
+  if (win->hwnd) PostMessageW(win->hwnd, kMsgPageClose, 0, 0);
 }
 static void WdImeCaret(void* user, int x, int y, int height) {
   TinyWebWindow* win = static_cast<TinyWebWindow*>(user);
@@ -226,12 +231,19 @@ static std::wstring ImeString(HIMC imc, DWORD index) {
 }
 
 static void BlitFrame(TinyWebWindow* win, HDC hdc);
+static void PresentLayered(TinyWebWindow* win);
 static void ReleaseBackBuffer(TinyWebWindow* win);
 static void CloseView(TinyWebWindow* win);
 
 static void Mouse(TinyWebWindow* win, int type, LPARAM lp, int button) {
   tinyWebViewMouseEvent(win->view, type, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), button,
                         KeyModifiersNow());
+}
+
+/* the host's answer to a user-initiated close; "yes" when it has no say */
+static bool UserAllowsClose(TinyWebWindow* win) {
+  if (!HAS(on_window_closing)) return true;
+  return win->user_delegate->on_window_closing(win->user_delegate->user) != 0;
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -248,7 +260,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
       if (win) win->hwnd = nullptr;
       return 0;
-    case WM_CLOSE:
+    case WM_CLOSE: {
+      /* the user's X / Alt+F4 / taskbar close: the host may veto, and may
+       * even destroy the window from inside the callback */
+      TinyWebWindow* asking = win;
+      if (asking && !UserAllowsClose(asking)) return 0;
+      if (!WindowFromHwnd(hwnd)) return 0;  /* destroyed by the callback */
+      DestroyWindow(hwnd);
+      return 0;
+    }
+    case kMsgPageClose:
+      /* window.close() from the page: on_close has already gone to the host */
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
@@ -273,7 +295,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SIZE:
       if (win && win->view && wp != SIZE_MINIMIZED) {
         const int w = LOWORD(lp), h = HIWORD(lp);
-        if (w > 0 && h > 0) tinyWebViewResize(win->view, w, h);
+        if (w > 0 && h > 0) {
+          tinyWebViewResize(win->view, w, h);
+          /* Present the new size at once, inside the same SetWindowPos. A
+           * layered window keeps its old surface until the next frame, so
+           * left to the tick timer that is one frame of stale pixels (a
+           * splash shrinking to a card blinks); on an opaque window the new
+           * area shows whatever was there. */
+          TinyTickReport rep;
+          memset(&rep, 0, sizeof(rep));
+          rep.struct_size = sizeof(rep);
+          tinyWebViewTick(win->view, &rep);
+          InvalidateRect(hwnd, nullptr, FALSE);
+          UpdateWindow(hwnd);
+        }
       }
       return 0;
     case WM_TIMER:
@@ -506,8 +541,31 @@ static void BlitFrame(TinyWebWindow* win, HDC hdc) {
   pi.height = h;
   pi.stride_bytes = w * 4;
   if (tinyWebViewPaint(win->view, &pi) != TINY_OK) return;
+  if (win->transparent) {
+    PresentLayered(win);
+    return;
+  }
   GdiFlush();
   BitBlt(hdc, 0, 0, w, h, win->mem_dc, 0, 0, SRCCOPY);
+}
+
+/* Per-pixel alpha: the back buffer becomes the window's own surface. Blink
+ * paints premultiplied BGRA, which is exactly what AC_SRC_ALPHA wants. A
+ * layered window is never drawn by GDI, so there is no erase flash, and
+ * nothing is on screen until the first frame. */
+static void PresentLayered(TinyWebWindow* win) {
+  RECT wr;
+  GetWindowRect(win->hwnd, &wr);
+  SIZE size = {wr.right - wr.left, wr.bottom - wr.top};
+  POINT destination = {wr.left, wr.top};
+  POINT source = {0, 0};
+  BLENDFUNCTION blend;
+  memset(&blend, 0, sizeof(blend));
+  blend.BlendOp = AC_SRC_OVER;
+  blend.SourceConstantAlpha = 255;
+  blend.AlphaFormat = AC_SRC_ALPHA;
+  UpdateLayeredWindow(win->hwnd, nullptr, &destination, &size, win->mem_dc,
+                      &source, 0, &blend, ULW_ALPHA);
 }
 
 static void ReleaseBackBuffer(TinyWebWindow* win) {
@@ -592,8 +650,24 @@ static int HookPrompt(const char* message, const char* def, char** out_value) {
   TinyWebWindow* win = ForegroundWindow();
   return NativePrompt(win, message, def, out_value);
 }
+/* any tick that produced a frame, whoever ran it: the window showing the view
+ * repaints on its next WM_PAINT. (The window's own timer tick also reports
+ * frames, but an embedder's loop - or the Node binding's pump - may tick the
+ * view first and consume the flag; before this hook such a window never
+ * repainted after its first frame.) */
+static void HookViewNeedsPaint(TinyWebView* view) {
+  WindowList& windows = Windows();
+  for (size_t i = 0; i < windows.size(); ++i) {
+    TinyWebWindow* win = windows[i];
+    if (win->view == view && win->hwnd) {
+      InvalidateRect(win->hwnd, nullptr, FALSE);
+      break;
+    }
+  }
+}
 static const UiHooks kWindowUiHooks = {
     &HookContextMenu, &HookFileChooser, &HookAlert, &HookConfirm, &HookPrompt,
+    &HookViewNeedsPaint,
 };
 
 /* ---------------------------------------------------------------- public */
@@ -632,6 +706,11 @@ extern "C" TINY_API TinyWebWindow* tinyWebWindowCreate(
   win->title = config->utf8_title ? Utf8ToWide(config->utf8_title) : L"tiny";
   InstallWindowDelegate(win);
 
+  /* A transparent window is always frameless: its surface is the whole
+   * window, so there would be no caption to draw. */
+  win->transparent = config->transparent != 0;
+  win->frameless = win->transparent || config->frameless != 0;
+
   /* the client area is what the page renders into, in device pixels */
   int w = config->width, h = config->height;
   if (config->size_is_logical) {
@@ -640,12 +719,28 @@ extern "C" TINY_API TinyWebWindow* tinyWebWindowCreate(
     w = static_cast<int>(w * scale + 0.5);
     h = static_cast<int>(h * scale + 0.5);
   }
-  const DWORD style = WS_OVERLAPPEDWINDOW;
+  const DWORD style = win->frameless ? (WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU)
+                                     : WS_OVERLAPPEDWINDOW;
+  const DWORD exstyle = win->transparent ? WS_EX_LAYERED : 0;
   RECT rc = {0, 0, w, h};
   AdjustWindowRect(&rc, style, FALSE);
-  HWND hwnd = CreateWindowExW(0, kClassName, win->title.c_str(), style,
-                              config->x ? config->x : CW_USEDEFAULT,
-                              config->y ? config->y : CW_USEDEFAULT,
+  int x = config->x ? config->x : CW_USEDEFAULT;
+  int y = config->y ? config->y : CW_USEDEFAULT;
+  if (win->frameless && !config->x && !config->y) {
+    /* CW_USEDEFAULT means nothing to a popup (it would land in the top-left
+     * corner): centre it on the primary monitor's work area instead */
+    POINT origin = {0, 0};
+    MONITORINFO info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info)) {
+      x = info.rcWork.left +
+          (info.rcWork.right - info.rcWork.left - (rc.right - rc.left)) / 2;
+      y = info.rcWork.top +
+          (info.rcWork.bottom - info.rcWork.top - (rc.bottom - rc.top)) / 2;
+    }
+  }
+  HWND hwnd = CreateWindowExW(exstyle, kClassName, win->title.c_str(), style, x, y,
                               rc.right - rc.left, rc.bottom - rc.top,
                               static_cast<HWND>(config->parent_hwnd), nullptr,
                               GetModuleHandleW(nullptr), win);
@@ -660,6 +755,7 @@ extern "C" TINY_API TinyWebWindow* tinyWebWindowCreate(
   vc.struct_size = sizeof(TinyWebViewConfig);
   vc.width = w;
   vc.height = h;
+  vc.transparent = win->transparent ? 1 : 0;
   vc.device_scale_factor = config->device_scale_factor;
   vc.delegate = &win->window_delegate;
   TinyWebView* view = tinyWebViewCreate(&vc);

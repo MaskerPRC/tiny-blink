@@ -1,5 +1,9 @@
 ﻿/* tiny - embeddable HTML UI kernel extracted from Chromium 49 (Blink + V8).
- * C ABI, version 0.3. See docs/01-API设计.md for the full contract.
+ * C ABI, version 0.4. See docs/01-API设计.md for the full contract.
+ *
+ * v0.4: the window layer grows up - TinyWebWindowConfig.frameless (was
+ * reserved) and .transparent (per-pixel alpha) are implemented, and the
+ * delegate's on_window_closing lets a host veto the user's close.
  *
  * Threading contract: every call must happen on the thread that called
  * tinyInitialize(). M49 blink is main-thread bound; we surface that as a
@@ -192,6 +196,12 @@ typedef struct {
   /* the page asked to close its own window (window.close()): the host
    * decides; the window layer destroys the window */
   void (*on_close)(void* user);
+  /* v0.4: the USER asked to close the window showing this view (title bar X,
+   * Alt+F4, the taskbar). Return 1 to let it, 0 to keep it open - typically
+   * to confirm first and destroy the window later. Only asked for a view
+   * owned by a TinyWebWindow; a window.close() from the page does not go
+   * through here. */
+  int (*on_window_closing)(void* user);
 } TinyWebViewDelegate;
 
 typedef struct {
@@ -329,12 +339,20 @@ typedef struct {
   int width, height;         /* CLIENT area in device pixels */
   const char* utf8_title;
   void* parent_hwnd;         /* optional HWND */
-  int frameless;             /* reserved */
+  /* v0.4: 1 = no caption and no border: a plain popup that still has a
+   * taskbar button, Alt+F4 and minimize. With no position given it is
+   * centered on the primary monitor instead of the system's cascade. */
+  int frameless;
   double device_scale_factor;  /* 0 => TinyConfig / system */
   /* 1: width/height are CSS pixels and get scaled by the device scale
    * factor (so a 1000x560 window is 1000 CSS px wide on any DPI) */
   int size_is_logical;
   const TinyWebViewDelegate* delegate;
+  /* v0.4: 1 = the window is a layered window with per-pixel alpha: what the
+   * page leaves unpainted shows the desktop through, so a page can draw its
+   * own rounded corners. The view is created transparent. Nothing is visible
+   * until the first frame. Usually combined with frameless. */
+  int transparent;
 } TinyWebWindowConfig;
 
 TINY_API TinyWebWindow* tinyWebWindowCreate(const TinyWebWindowConfig* config);

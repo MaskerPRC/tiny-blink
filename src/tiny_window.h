@@ -27,6 +27,10 @@ struct TinyWebWindow {
   HGDIOBJ old_bitmap;
   void* bits;
   int buf_w, buf_h;
+  bool frameless;            /* created without caption / border */
+  bool transparent;          /* layered window: WM_PAINT presents the back
+                                * buffer with UpdateLayeredWindow (per-pixel
+                                * alpha) instead of blitting it */
 };
 
 namespace tiny {

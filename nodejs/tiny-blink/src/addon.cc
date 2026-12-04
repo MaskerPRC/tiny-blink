@@ -47,12 +47,12 @@ namespace {
 enum HandlerKind {
   kConsole = 0, kLoading, kTitle, kUrl, kTooltip, kLoadError, kClose, kImeCaret,
   kContextMenu, kAlert, kConfirm, kPrompt, kFileChooser, kCreateView, kCursor,
-  kCdp, kHandlerCount
+  kCdp, kWindowClosing, kHandlerCount
 };
 const char* const kHandlerNames[kHandlerCount] = {
     "console", "loading", "title", "url", "tooltip", "loadError", "close", "imeCaret",
     "contextMenu", "alert", "confirm", "prompt", "fileChooser", "createView", "cursor",
-    "cdp"};
+    "cdp", "closing"};
 
 struct BoundFn {
   napi_ref fn;
@@ -313,6 +313,36 @@ void OnLoadError(void* u, const char* url, int provisional, int code, const char
 }
 void OnImeCaret(void* u, int x, int y, int h) { Push((View*)u, kImeCaret, nullptr, nullptr, nullptr, x, y, h); }
 void OnClose(void* u) { Push((View*)u, kClose); }
+/* the user's close (X / Alt+F4): the kernel needs the handler's answer before
+ * it can return, so - like CDP messages, unlike every other callback - this
+ * one is dispatched from inside the kernel call. false keeps the window. */
+int OnWindowClosing(void* u) {
+  View* v = (View*)u;
+  napi_env env = v->env;
+  napi_handle_scope scope;
+  if (napi_open_handle_scope(env, &scope) != napi_ok) return 1;
+  int allow = 1;
+  napi_value fn, undefined, res;
+  if (v->handlers[kWindowClosing] &&
+      napi_get_reference_value(env, v->handlers[kWindowClosing], &fn) == napi_ok && fn) {
+    napi_get_undefined(env, &undefined);
+    const napi_status st = napi_call_function(env, undefined, fn, 0, nullptr, &res);
+    if (st == napi_ok) {
+      napi_value yes;
+      if (napi_coerce_to_bool(env, res, &yes) == napi_ok) {
+        bool answer = true;
+        napi_get_value_bool(env, yes, &answer);
+        allow = answer ? 1 : 0;
+      }
+    } else if (st == napi_pending_exception) {
+      napi_value err;
+      napi_get_and_clear_last_exception(env, &err);
+      napi_fatal_exception(env, err);
+    }
+  }
+  napi_close_handle_scope(env, scope);
+  return allow;
+}
 /* CDP messages are dispatched right away, not queued: while the debugger is
  * paused the kernel spins its own loop inside tick() and only a client that
  * answers the Debugger.paused event from inside that loop ever resumes. The
@@ -437,6 +467,7 @@ napi_value ViewCtor(napi_env env, napi_callback_info info) {
   v->dg.on_load_error = &OnLoadError;
   v->dg.on_ime_caret = &OnImeCaret;
   v->dg.on_close = &OnClose;
+  v->dg.on_window_closing = &OnWindowClosing;
 
   napi_value opts = argc ? args[0] : nullptr;
   bool borrow = false;
@@ -889,6 +920,7 @@ napi_value WindowCtor(napi_env env, napi_callback_info info) {
       }
     }
     if (napi_get_named_property(env, opts, "frameless", &val) == napi_ok) { bool b = false; napi_get_value_bool(env, val, &b); cfg.frameless = b ? 1 : 0; }
+    if (napi_get_named_property(env, opts, "transparent", &val) == napi_ok) { bool b = false; napi_get_value_bool(env, val, &b); cfg.transparent = b ? 1 : 0; }
   }
   cfg.delegate = &v->dg;
   w->win = tinyWebWindowCreate(&cfg);
@@ -1098,6 +1130,6 @@ NAPI_MODULE_INIT() {
   NAPI_CALL(env, napi_set_named_property(env, exports, "Window", win_ctor));
   NAPI_CALL(env, napi_set_named_property(env, exports, "handlers", Str(env,
       "console loading title url tooltip loadError close imeCaret contextMenu "
-      "alert confirm prompt fileChooser createView cursor cdp")));
+      "alert confirm prompt fileChooser createView cursor cdp closing")));
   return exports;
 }

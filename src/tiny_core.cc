@@ -223,7 +223,20 @@ extern "C" TINY_API tiny_status tinyWebViewDestroy(TinyWebView* view) {
   }
 
 TINY_VIEW_FN(tinyWebViewResize, (TinyWebView* view, int w, int h), Resize(w, h))
-TINY_VIEW_FN(tinyWebViewTick, (TinyWebView* view, TinyTickReport* out), Tick(out))
+/* tick is the one view call with an effect outside the view: a tick that
+ * produced a frame must also get it on screen when a window shows the view,
+ * no matter who ran the tick - see UiHooks.view_needs_paint */
+extern "C" TINY_API tiny_status tinyWebViewTick(TinyWebView* view,
+                                                TinyTickReport* out) {
+  tiny_status s = CheckView(view);
+  if (s != TINY_OK) return s;
+  ClearError();
+  s = view->impl->Tick(out);
+  if (s == TINY_OK && out && out->needs_paint && g_ui_hooks &&
+      g_ui_hooks->view_needs_paint)
+    g_ui_hooks->view_needs_paint(view);
+  return s;
+}
 TINY_VIEW_FN(tinyWebViewPaint, (TinyWebView* view, TinyPaintInfo* io), Paint(io))
 TINY_VIEW_FN(tinyWebViewLoadHTML,
              (TinyWebView* view, const char* utf8_html, const char* utf8_base_url),

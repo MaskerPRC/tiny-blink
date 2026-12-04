@@ -347,7 +347,7 @@ class View extends EventEmitter {
   _register(name) {
     if (this._registered.has(name) || typeof name !== 'string' || !HANDLER_SET.has(name)) return;
     this._registered.add(name);
-    this._n.setHandler(name, (...args) => this.emit(name, ...args));
+    this._n.setHandler(name, name === 'closing' ? () => closingAllowed(this) : (...args) => this.emit(name, ...args));
   }
 
   on(name, fn) { this._register(name); return super.on(name, fn); }
@@ -650,12 +650,37 @@ for (const m of ['eval', 'mouse', 'mouseLeave', 'wheel', 'focus', 'key', 'typeTe
 }
 
 /**
+ * 'closing' is a question, not a notification: every listener runs and a
+ * single `false` keeps the window open. (The kernel needs the answer before
+ * the callback returns, so this cannot go through EventEmitter's emit.)
+ */
+function closingAllowed(view) {
+  let allowed = true;
+  for (const listener of view.listeners('closing')) {
+    try {
+      if (listener() === false) allowed = false;
+    } catch (e) {
+      process.emitWarning("tiny-blink: a 'closing' listener threw: " + ((e && e.stack) || e));
+    }
+  }
+  return allowed;
+}
+
+/**
  * A native Win32 window showing a View. Call show(), then let the pump run;
  * the page is live until the user closes the window or you call close().
  *
  *   const win = new tiny.Window({ width: 1000, height: 560, title: 'hello' });
  *   win.show();
  *   await win.view.load('file:///D:/app/index.html');
+ *
+ * Options: x, y, width, height (CSS pixels unless sizeIsLogical is false),
+ * title, deviceScaleFactor, parentHwnd, and the two looks:
+ *   frameless:   no caption or border; still a taskbar button, Alt+F4 and
+ *                minimize. Without x/y it is centred on the primary monitor.
+ *   transparent: per-pixel alpha: what the page leaves unpainted shows the
+ *                desktop through (a page can draw its own rounded corners).
+ *                Implies frameless. Nothing is on screen until the first frame.
  */
 class Window extends EventEmitter {
   constructor(options = {}) {
@@ -671,14 +696,34 @@ class Window extends EventEmitter {
     if (options.y) cfg.y = options.y;
     if (options.deviceScaleFactor) cfg.deviceScaleFactor = Number(options.deviceScaleFactor);
     if (options.parentHwnd !== undefined) cfg.parentHwnd = options.parentHwnd;
+    if (options.frameless) cfg.frameless = true;
+    if (options.transparent) cfg.transparent = true;
     this._n = new addon.Window(cfg);
     this.view = new View({ _native: this._n.view() });
     this._closed = false;
     // page window.close() or the user's X: both end the window, after the
     // view's own 'closed' listeners have run
     this.view.on('closed', () => setImmediate(() => this.close()));
+    // the user's X is a question first: see onClosing()
+    this._closing = new Set();
+    this.view.on('closing', () => {
+      let allowed = true;
+      for (const listener of this._closing) if (listener() === false) allowed = false;
+      return allowed;
+    });
     state.windows.add(this);
     startPump();
+  }
+
+  /**
+   * The USER tried to close the window (title bar X, Alt+F4, the taskbar).
+   * Return false from the listener to keep it open - typically to confirm
+   * first and close() later. close() itself is never asked, nor is a
+   * window.close() from the page. Returns an unsubscribe function.
+   */
+  onClosing(listener) {
+    this._closing.add(listener);
+    return () => this._closing.delete(listener);
   }
 
   show(on = true) { this._needAlive(); this._n.show(!!on); return this; }

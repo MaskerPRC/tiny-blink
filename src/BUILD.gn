@@ -229,6 +229,7 @@ template("tiny_e2e_suite") {
       "examples/e2e_cdp.cc",
       "examples/e2e_dbg.cc",
       "examples/e2e_fe.cc",
+      "examples/e2e_window.cc",
     ]
     include_dirs = [ "." ]
     libs = [

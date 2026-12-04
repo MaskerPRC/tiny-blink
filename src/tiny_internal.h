@@ -7,7 +7,7 @@
 #include "tiny.h"
 
 #define TINY_VERSION_MAJOR 0
-#define TINY_VERSION_MINOR 3
+#define TINY_VERSION_MINOR 4
 #define TINY_VERSION_PATCH 0
 #define TINY_VERSION_TAG "blink49-kernel"
 
@@ -71,6 +71,11 @@ struct UiHooks {
   int (*show_confirm)(const char* utf8_message);   /* 1 = OK */
   int (*show_prompt)(const char* utf8_message, const char* utf8_default,
                      char** out_value);            /* 1 = OK */
+  /* a tick produced a frame: show it when the view belongs to a window. The
+   * window layer registers this so that it does not matter WHO ran the tick
+   * (the window's own timer, an embedder's loop, the Node binding's pump):
+   * the frame gets on screen either way. */
+  void (*view_needs_paint)(TinyWebView* view);
 };
 extern const UiHooks* g_ui_hooks;
 

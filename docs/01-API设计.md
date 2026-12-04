@@ -241,7 +241,7 @@ cjdict/中日韩排序规则（-2.9MB）、WebSQL/sqlite（-0.55MB）、WebGL/an
 
 **Node.js 绑定** `nodejs/tiny-blink/`：N-API 插件（`src/addon.cc`，纯 C N-API，`node-gyp rebuild`，200KB）+
 `index.js`（EventEmitter `View`、Promise 化 `load()`/`waitFor()`、`devtools()` CDP 会话、零依赖 PNG、
-原生 `Window`、16ms pump）+ 四个例子 + `test/run.js`（23 项）。内核回调进队列、调用返回后再派发，所以
+原生 `Window`、16ms pump）+ 四个例子 + `test/run.js`（25 项）。内核回调进队列、调用返回后再派发，所以
 handler 里可以回头调 View；**例外** CDP 报文同步派发（调试器暂停期间内核在 tick 里转自己的循环，`Debugger.paused`
 必须在那个循环里被回应）；页面 → Node 的 bind 调用本来就是同步的。两个 V8（内核 4.9 静态链接 + Node 自带）
 同线程各用各的 isolate，互不干扰。M49 协议老：控制台走 `Console.messageAdded`（会话层再 emit 成
@@ -268,3 +268,28 @@ localStorage（nano 保留了）或走宿主侧存储。inspector 的 Applicatio
 Service Workers 等条目为空，且前端启动时会对这些域发 `Database.enable`/`IndexedDB.enable`/
 `CacheStorage.requestCacheNames`，在控制台留下 6 条 "handler is not available" 的 error —— 前端探测
 行为，不是内核 bug（E2E 按域名过滤）。
+
+## 九、窗口层 v0.4：无边框 / 逐像素透明 / 关闭否决（2026-12-05）
+
+C ABI 升到 0.4（新增字段都追加在结构体末尾；`TinyWebWindowConfig` 仍要求 `struct_size` 精确相等）。
+起因是把 Windows 安装程序界面从 miniblink 搬过来：它要的是 `wkeCreateWebWindow(WKE_WINDOW_TYPE_TRANSPARENT)`
+—— 无边框、逐像素透明，页面自己画圆角，前置动画期间透出桌面。
+
+| | |
+|---|---|
+| `TinyWebWindowConfig.frameless` | 原为保留字段。1 = `WS_POPUP \| WS_MINIMIZEBOX \| WS_SYSMENU`：没有标题栏和边框，但仍有任务栏按钮、Alt+F4、最小化。不给 x/y 时居中在主显示器的工作区（`CW_USEDEFAULT` 对 popup 没有意义，会落在左上角） |
+| `TinyWebWindowConfig.transparent` | 1 = `WS_EX_LAYERED`，**隐含 frameless**（分层窗口的画面覆盖整个窗口，画不了标题栏）。视图建成 transparent（§七 的 `TinyWebViewConfig.transparent`）；`WM_PAINT` 不再 BitBlt，而是 `UpdateLayeredWindow(AC_SRC_ALPHA)` 把后备缓冲直接当作窗口画面 —— Blink 画的就是预乘 BGRA，正是它要的。第一帧画出来之前屏幕上什么都没有 |
+| `TinyWebViewDelegate.on_window_closing` | **用户**要求关窗（标题栏 X / Alt+F4 / 任务栏）时问宿主：返回 1 放行，0 留着（通常先确认、稍后再 `tinyWebWindowDestroy`；回调里直接销毁也安全）。只对归 `TinyWebWindow` 的视图询问；页面的 `window.close()` 走 `on_close`，不经过它 |
+| `UiHooks.view_needs_paint`（内部） | 任何一次 `tinyWebViewTick` 报告了新帧，就让它所属的窗口失效重绘，不管这次 tick 是谁发起的。此前只有窗口自己的 WM_TIMER tick 会触发重绘，宿主先 tick 就把窗口「冻」在首帧（docs/00 #63） |
+
+`WM_SIZE` 里改完视图尺寸会**立刻**重画一次（tick + `UpdateWindow`）：分层窗口在下一帧之前保留着旧尺寸的画面，
+交给定时器会有一帧旧画面（全屏动画收缩成卡片时闪一下）。
+
+**没做、由宿主拿 HWND 自己做的**（安装器插件就是这么用 miniblink 的）：最小化、拖动（`SC_MOVE`）、置顶、窗口图标。
+
+Node 绑定：`new tiny.Window({ frameless, transparent })`、`win.onClosing(fn)`（监听器返回 `false` 不关；`close()` 和
+页面的 `window.close()` 不问）。`closing` 回调要同步拿到答案，所以它和 CDP 报文一样在内核调用里直接派发，不走事件队列。
+
+**验证**：`tiny_e2e` 新增 `window_layer`（样式、几何、窗口将呈现的那一帧的透明度、关闭否决、`window.close()` 不否决、
+v0.3 的 delegate 不被询问、默认窗口不变、宿主 tick 后窗口失效）—— C++ E2E 34 测试 / 689 项、Node 包 25 项全绿。
+真实上屏的透明效果靠「内核自己开的不透明背景窗 + 叠在上面的圆角窗」截图确认（docs/00 #64）。

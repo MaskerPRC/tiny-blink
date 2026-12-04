@@ -386,6 +386,43 @@ test('cdp: Page.captureScreenshot keeps the colors', async () => {
   view.close();
 });
 
+/* ---- window layer (v0.4): frameless / transparent windows, the user's close ---- */
+
+test('window: transparent window shows the host through where the page paints nothing', async () => {
+  // the frame the window presents, read straight from the addon: the JS
+  // wrapper has no paint() for a window's view (the kernel's WM_PAINT presents it)
+  const win = new tiny.Window({ width: 200, height: 100, transparent: true, deviceScaleFactor: 1 });
+  await win.view.loadHTML('<style>html,body{margin:0;background:transparent}#b{position:absolute;left:20px;top:20px;width:40px;height:40px;background:#f00}</style><div id="b"></div>');
+  await settle(80);
+  const f = win.view._n.paint();
+  const px = (x, y) => { const i = y * f.stride + x * 4; return [f.data[i + 2], f.data[i + 1], f.data[i], f.data[i + 3]]; };
+  assert.deepStrictEqual(px(5, 5), [0, 0, 0, 0], 'nothing painted: fully transparent');
+  assert.deepStrictEqual(px(40, 40), [255, 0, 0, 255], 'the box: opaque');
+  win.close();
+
+  // the default stays opaque: Blink's white base background
+  const opaque = new tiny.Window({ width: 100, height: 60, deviceScaleFactor: 1 });
+  await opaque.view.loadHTML('<style>html,body{margin:0;background:transparent}</style>x');
+  await settle(80);
+  assert.deepStrictEqual([...opaque.view._n.paint().data.subarray(0, 4)], [255, 255, 255, 255]);
+  opaque.close();
+});
+
+test('window: window.close() from the page is not the user\'s close (onClosing is not asked)', async () => {
+  // the user's X (vetoed through onClosing) is covered by the C++ suite
+  // (tiny_e2e --only window_layer): nothing in a pure-JS test can send WM_CLOSE
+  const win = new tiny.Window({ width: 200, height: 100, frameless: true });
+  let asked = 0;
+  const off = win.onClosing(() => { asked++; return false; });
+  await win.view.loadHTML('<title>c</title><p>x</p>');
+  win.view.eval('window.close()');
+  await settle(80);
+  assert.strictEqual(asked, 0, 'the page closing its own window is never vetoed');
+  assert.strictEqual(win.isClosed, true, 'window gone');
+  off();
+  assert.strictEqual(tiny.HANDLERS.includes('closing'), true, '"closing" is a handler name');
+});
+
 test('shutdown is final: no re-init in the same process', () => {
   tiny.shutdown();
   assert.strictEqual(tiny.remoteDebuggingAddress(), null);

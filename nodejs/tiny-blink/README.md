@@ -145,9 +145,13 @@ worker 里 `tiny.init()` 之后都在那个 worker 用);从别的线程调用得
 `on(method, params => ...)`,`on('*', ...)`;`attach()` / `detach()` / `.attached`。
 
 ### Window
-`new tiny.Window({ x, y, width, height, title, deviceScaleFactor, sizeIsLogical, parentHwnd })`、
-`show(on)`、`move(x, y, w, h)`、`setTitle(t)`、`close()`、`.handle`(HWND,BigInt)、`.view`、`.isClosed`;
+`new tiny.Window({ x, y, width, height, title, deviceScaleFactor, sizeIsLogical, parentHwnd, frameless, transparent })`、
+`show(on)`、`move(x, y, w, h)`、`setTitle(t)`、`onClosing(fn)`、`close()`、`.handle`(HWND,BigInt)、`.view`、`.isClosed`;
 事件 `closed`。
+
+- `frameless: true`:没有标题栏和边框,但仍有任务栏按钮、Alt+F4 和最小化;不给 x/y 时居中在主显示器上。
+- `transparent: true`:逐像素透明的分层窗口,页面没画的地方透出桌面(圆角可以由页面自己画)。隐含 frameless;第一帧画出来之前屏幕上什么都没有。
+- `onClosing(fn)`:用户点 X / Alt+F4 / 任务栏关闭时先问一声,监听器返回 `false` 就不关——`close()` 和页面的 `window.close()` 不问。返回取消订阅的函数。
 
 ## 和 puppeteer / Playwright 的关系
 它们驱动的是 Chrome;这里驱动的是一个 30 MB 的 DLL。要迁移的话:协议一样(CDP),
