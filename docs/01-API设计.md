@@ -241,7 +241,7 @@ cjdict/中日韩排序规则（-2.9MB）、WebSQL/sqlite（-0.55MB）、WebGL/an
 
 **Node.js 绑定** `nodejs/tiny-blink/`：N-API 插件（`src/addon.cc`，纯 C N-API，`node-gyp rebuild`，200KB）+
 `index.js`（EventEmitter `View`、Promise 化 `load()`/`waitFor()`、`devtools()` CDP 会话、零依赖 PNG、
-原生 `Window`、16ms pump）+ 四个例子 + `test/run.js`（19 项）。内核回调进队列、调用返回后再派发，所以
+原生 `Window`、16ms pump）+ 四个例子 + `test/run.js`（23 项）。内核回调进队列、调用返回后再派发，所以
 handler 里可以回头调 View；**例外** CDP 报文同步派发（调试器暂停期间内核在 tick 里转自己的循环，`Debugger.paused`
 必须在那个循环里被回应）；页面 → Node 的 bind 调用本来就是同步的。两个 V8（内核 4.9 静态链接 + Node 自带）
 同线程各用各的 isolate，互不干扰。M49 协议老：控制台走 `Console.messageAdded`（会话层再 emit 成

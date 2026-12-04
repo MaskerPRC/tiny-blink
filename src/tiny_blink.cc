@@ -1276,6 +1276,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
   std::map<std::string, std::pair<TinyBoundFn, void*>> bound_;
   std::vector<BoundRef*> bound_refs_;
   bool is_devtools_frontend_ = false;
+  bool transparent_ = false;     /* TinyWebViewConfig.transparent */
   bool host_injected_ = false;
   BlinkWebView* devtools_target_ = nullptr;  /* fe -> inspected page */
   TinyWebWindow* fe_window_ = nullptr;       /* inspected page -> fe window */
@@ -1320,6 +1321,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     main_frame_ = blink::WebLocalFrame::create(
         blink::WebTreeScopeType::Document, &frame_client_);
     web_view_->setMainFrame(main_frame_);
+    transparent_ = config->transparent != 0;
     /* the frame widget is where input events land; its client receives the
      * cursor / IME / tooltip notifications that used to be dropped on a
      * null client */
@@ -1356,6 +1358,15 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     settings->setAllowFileAccessFromFileURLs(true);
     settings->setAllowUniversalAccessFromFileURLs(true);
     ApplyFontSettings(settings, g_runtime ? &g_runtime->fonts : nullptr);
+    /* TinyWebViewConfig.transparent: no base background, so whatever the page
+       leaves unpainted shows the host through the alpha channel. The color is
+       cleared as well (not only the "is transparent" switch), because Blink
+       fills scrollbar corners with the base background color. Paint() clears
+       the buffer to match. */
+    if (transparent_) {
+      web_view_->setIsTransparent(true);
+      web_view_->setBaseBackgroundColor(0);
+    }
     /* Blink scales its paint by the device scale factor itself
      * (PageWidgetDelegate::paintInternal); the host buffer stays in device
      * pixels and the layout viewport is in CSS pixels. */
@@ -1459,8 +1470,15 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     if (g_message_loop)
       g_message_loop->RunUntilIdle();
     if (web_view_ && needs_begin_frame_) {
-      web_view_->beginFrame(BlinkNow());
+      /* clear BEFORE beginFrame(): an rAF callback that asks for its next frame
+         re-arms the flag from inside beginFrame()
+         (ScriptedAnimationController::scheduleAnimationIfNeeded ->
+         scheduleAnimation()). Clearing afterwards dropped that request, so a
+         page animated by rAF alone stopped after its first frame; only pages
+         with a CSS animation kept going, because their lifecycle update re-arms
+         the flag after this point. */
       needs_begin_frame_ = false;
+      web_view_->beginFrame(BlinkNow());
     }
     if (web_view_) {
       web_view_->updateAllLifecyclePhases();
@@ -1502,6 +1520,17 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
         SkSurface::NewRasterDirect(info, io->buffer, io->stride_bytes);
     if (!surface) return TINY_ERR_OUT_OF_MEMORY;
     blink::WebCanvas* canvas = surface->getCanvas();
+    if (transparent_)
+      canvas->clear(SK_ColorTRANSPARENT);  /* Blink leaves the base background out */
+    /* Blink requires a clean lifecycle at paint: FramePainter::paintContents
+       starts with RELEASE_ASSERT(!frameView().needsLayout()), which kills the
+       process in a release build. Nothing since the last Tick() is allowed to
+       have touched the page by then, and two callers break that: host RunJS()
+       (the script may well change the DOM) and, in the window layer, an input
+       or IME message dispatched just before the WM_PAINT of the same pump.
+       Run the lifecycle here - on a clean page it returns at once. */
+    web_view_->updateAllLifecyclePhases();
+    if (page_popup_) page_popup_->updateAllLifecyclePhases();
     web_view_->paint(canvas, blink::WebRect(0, 0, CssWidth(), CssHeight()));
     /* page popups (<select> list, color / date pickers) are their own
      * widgets: composite them over the view at the rect Blink asked for */

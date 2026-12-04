@@ -9,6 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const tiny = require('..');
 
 const tests = [];
@@ -16,6 +17,39 @@ function test(name, fn) { tests.push([name, fn]); }
 const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));  // let the pump run
 
 const DATA = (html) => 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+
+/* one RGBA pixel out of a PNG the kernel encoded (8-bit RGB/RGBA, no interlace) */
+function pngPixel(png, x, y) {
+  let p = 8, w = 0, colorType = 0;
+  const idat = [];
+  while (p < png.length) {
+    const len = png.readUInt32BE(p), type = png.toString('latin1', p + 4, p + 8);
+    const data = png.subarray(p + 8, p + 8 + len);
+    if (type === 'IHDR') { w = data.readUInt32BE(0); colorType = data[9]; }
+    if (type === 'IDAT') idat.push(data);
+    p += 12 + len;
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = w * bpp;
+  const row = Buffer.alloc(stride), prev = Buffer.alloc(stride);
+  for (let y0 = 0; y0 <= y; y0++) {
+    const filter = raw[y0 * (stride + 1)];
+    raw.copy(row, 0, y0 * (stride + 1) + 1, (y0 + 1) * (stride + 1));
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? row[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+      if (filter === 1) row[i] += a;
+      else if (filter === 2) row[i] += b;
+      else if (filter === 3) row[i] += (a + b) >> 1;
+      else if (filter === 4) {
+        const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+        row[i] += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+    }
+    row.copy(prev);
+  }
+  return [...row.subarray(x * bpp, x * bpp + bpp)];
+}
 
 // the kernel cannot be re-initialized after shutdown (M49 Blink), so the
 // whole file runs with remote debugging on and the default-off check runs in
@@ -289,6 +323,67 @@ test('window: native window (headless), view borrowed, page closes it', async ()
   assert.deepStrictEqual(events, ['close', 'view:closed', 'closed']);
   assert.strictEqual(win.isClosed, true);
   assert.throws(() => win.show(), /closed/);
+});
+
+/* ---- regressions: found while running an installer UI on the window layer ---- */
+
+test('frame loop: a page animated by rAF alone keeps animating', async () => {
+  // Deliberately no CSS animation: one re-arms the frame flag from the lifecycle
+  // update, which hid that Tick() cleared needs_begin_frame_ *after* beginFrame()
+  // and so dropped the next frame an rAF callback had just asked for.
+  const view = new tiny.View({ width: 200, height: 100 });
+  await view.loadHTML('<p id="t">tick 0</p>');
+  view.eval('(function(){ var n = 0; function f(){ n++; document.getElementById("t").textContent = "tick " + n; requestAnimationFrame(f); } requestAnimationFrame(f); return 0; })()');
+  await settle(600);
+  const frames = view.eval('parseInt(document.getElementById("t").textContent.slice(5), 10)');
+  assert.ok(frames >= 15, 'rAF frames in 600 ms: ' + frames + ' (the loop stalled)');
+  view.close();
+});
+
+test('paint: right after host JS changed the page (what WM_PAINT does)', async () => {
+  // The Win32 window layer paints from WM_PAINT with no tick in between. A host
+  // script that changed the text left layout dirty and Blink's
+  // RELEASE_ASSERT(!needsLayout) in FramePainter::paintContents took the process
+  // down. _n goes straight to the addon, past the tick-if-stale guard in
+  // View.paint(): if this regresses the whole run dies here without a summary.
+  const view = new tiny.View({ width: 200, height: 100 });
+  await view.loadHTML('<div id="t">a</div>');
+  view._n.eval('(document.getElementById("t").textContent = "changed", 0)');
+  const f = view._n.paint();
+  assert.ok(f.data.length >= 200 * 100 * 4, 'a frame came back');
+  assert.strictEqual(view.eval('document.getElementById("t").textContent'), 'changed');
+  view.close();
+});
+
+test('paint: transparent view keeps alpha where the page paints nothing', async () => {
+  const view = new tiny.View({ width: 200, height: 100, transparent: true });
+  await view.loadHTML('<style>html,body{margin:0;background:transparent}#b{position:absolute;left:20px;top:20px;width:40px;height:40px;background:#141413;opacity:0.5}</style><div id="b"></div>');
+  const f = view.paint();
+  const s = view.deviceScaleFactor;
+  const px = (x, y) => { const i = Math.round(y * s) * f.stride + Math.round(x * s) * 4; return [f.data[i + 2], f.data[i + 1], f.data[i], f.data[i + 3]]; };
+  assert.deepStrictEqual(px(190, 90), [0, 0, 0, 0], 'the corner shows the host through');
+  const half = px(40, 40);  // #141413 at 50%, premultiplied over nothing (127 or 128 after Skia's rounding)
+  assert.ok(Math.abs(half[3] - 128) <= 1, 'alpha: ' + half);
+  assert.ok(Math.abs(half[0] - 10) <= 1 && Math.abs(half[1] - 10) <= 1 && half[2] >= 9 && half[2] <= 10, 'premultiplied ink: ' + half);
+  view.close();
+
+  // the default stays opaque: Blink paints its white base background into the buffer
+  const opaque = new tiny.View({ width: 100, height: 100 });
+  await opaque.loadHTML('<style>html,body{margin:0;background:transparent}</style>x');
+  assert.deepStrictEqual([...opaque.paint().data.subarray(0, 4)], [255, 255, 255, 255]);
+  opaque.close();
+});
+
+test('cdp: Page.captureScreenshot keeps the colors', async () => {
+  // The paint buffer is BGRA; the encoder was handed it as RGBA.
+  const view = new tiny.View({ width: 200, height: 100, deviceScaleFactor: 1 });
+  await view.loadHTML('<style>html,body{margin:0}#b{position:absolute;left:0;top:0;width:100px;height:100px;background:#6366f1}#c{position:absolute;left:100px;top:0;width:100px;height:100px;background:#e04040}</style><div id="b"></div><div id="c"></div>');
+  view.tick();
+  const { data } = await view.devtools().send('Page.captureScreenshot', { format: 'png' });
+  const png = Buffer.from(data, 'base64');
+  assert.deepStrictEqual(pngPixel(png, 50, 50), [99, 102, 241, 255], 'indigo #6366f1');
+  assert.deepStrictEqual(pngPixel(png, 150, 50), [224, 64, 64, 255], 'red #e04040');
+  view.close();
 });
 
 test('shutdown is final: no re-init in the same process', () => {
