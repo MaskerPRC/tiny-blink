@@ -16,6 +16,9 @@ What goes in (measured 2026-11-30):
   --upx: vendor/tools/upx.exe --best --lzma on the dll (antivirus false positives!)
   --variant nano: the trimmed kernel (tiny_nano.dll from out/nano, see docs/00 M10);
                   default ICU preset is gui (a desktop kernel rarely needs the web locales)
+  --arch x86: the 32-bit build (out/x86, see tools/env.sh: gn_x86). For hosts that must be
+              x86 - an NSIS plugin is, because the installer stub is 32-bit. The Node.js
+              binding is x64-only. Measured 22.0 MB vs 30.4 MB for tiny_full.
 """
 import argparse
 import os
@@ -26,7 +29,13 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CR = os.path.join(ROOT, 'vendor', 'chromium-49.0.2623.112')
-BUILD = os.path.join(CR, 'out', 'smoke')
+BUILD = os.path.join(CR, 'out', 'smoke')   # x64, tiny_full
+# where each (variant, arch) is built; keys not here have no build directory
+BUILDS = {
+    ('full', 'x64'): BUILD,
+    ('full', 'x86'): os.path.join(CR, 'out', 'x86'),
+    ('nano', 'x64'): os.path.join(CR, 'out', 'nano'),
+}
 ICU_SRC = os.path.join(CR, 'third_party', 'icu', 'source', 'data', 'in', 'icudtl.dat')
 sys.path.insert(0, HERE)
 import trim_icu  # noqa: E402
@@ -74,12 +83,18 @@ def main():
                     help='lay the folder out as the Node.js package kernel (tiny/ + devtools_fe/, see nodejs/tiny-blink)')
     ap.add_argument('--variant', choices=['full', 'nano'], default='full',
                     help='full = tiny_full.dll from out/smoke, nano = tiny_nano.dll from out/nano (docs/00 M10)')
+    ap.add_argument('--arch', choices=['x64', 'x86'], default='x64',
+                    help='x86 takes the 32-bit build from out/x86 (tools/env.sh: gn_x86); '
+                         'for 32-bit hosts such as an NSIS plugin. Default x64.')
     args = ap.parse_args()
     if args.nodejs:
         args.devtools = True
     if args.preset is None:
         args.preset = 'gui' if args.variant == 'nano' else 'web'
-    build = BUILD if args.variant == 'full' else os.path.join(CR, 'out', 'nano')
+    build = BUILDS.get((args.variant, args.arch))
+    if not build:
+        sys.exit('no %s build of the %s variant (only %s)' % (
+            args.arch, args.variant, ', '.join('%s/%s' % k for k in sorted(BUILDS))))
     kernel = 'tiny_' + args.variant
 
     need = [kernel + '.dll', 'natives_blob.bin', 'snapshot_blob.bin']
@@ -136,7 +151,7 @@ def main():
         shutil.copy2(os.path.join(ROOT, 'demos', 'baidu-search', 'main.cc'), os.path.join(out, 'main.cc'))
         shutil.copy2(os.path.join(ROOT, 'demos', 'baidu-search', 'baidu.html'), os.path.join(out, 'baidu.html'))
 
-    print('%s  (kernel %s, preset %s):' % (out, kernel, args.preset))
+    print('%s  (kernel %s %s, preset %s):' % (out, kernel, args.arch, args.preset))
     total = 0.0
     for d, _, fs in sorted(os.walk(out)):
         for f in sorted(fs):

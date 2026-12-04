@@ -18,6 +18,8 @@
 #ifndef TINY_H_
 #define TINY_H_
 
+#include <stddef.h>  /* size_t: the header is self-contained for C callers */
+
 #ifdef __cplusplus
 extern "C" {
 #endif

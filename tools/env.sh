@@ -36,6 +36,22 @@ EOF
   (cd "$CR" && gn gen out/nano)
 }
 
+# x86 构建 (2026-12-05, docs/01 §九): 给必须是 32 位的宿主用 —— NSIS 插件就是, 安装器
+# 桩是 32 位. 用法:
+#   source tools/env.sh && gn_x86 && ninja -C "$CR/out/x86" -j12 tiny_full tiny_hello_full tiny_e2e
+# 与 out/smoke 同树同补丁同源码, 只是 target_cpu = "x86"; tiny_full(x64) 不受影响.
+# 首次全量约 9760 步 / 18 分钟 (i9-14900KF, -j12), 一次通过, 没有踩到 x86 特有的坑;
+# C++ E2E 在 x86 上与 x64 逐项一致. 打包: tools/package.py <out> --arch x86
+gn_x86() {
+  mkdir -p "$CR/out/x86"
+  cat > "$CR/out/x86/args.gn" <<'EOF'
+is_debug = false
+target_cpu = "x86"
+root_extra_deps = [ "//tiny:tiny_full", "//tiny:tiny_hello_full", "//tiny:tiny_e2e" ]
+EOF
+  (cd "$CR" && gn gen out/x86)
+}
+
 # NOTE on incremental builds: ninja tracks header dependencies by parsing
 # cl's "Note: including file:" lines. This VS2015 has no English resources
 # (VSLANG=1033 does nothing), cl prints the prefix localized (GBK), and ninja
