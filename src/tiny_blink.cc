@@ -10,6 +10,7 @@
  */
 
 #include "tiny_internal.h"
+#include "tiny_compat.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1386,6 +1387,10 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
 
   void Destroy() override {
     if (!web_view_) return;
+    /* the protocol compatibility layer keeps state per remote client
+       (tiny_compat.cc): this page's clients are gone with it */
+    for (size_t i = 0; i < sinks_.size(); ++i)
+      if (sinks_[i].kind == kSinkRemote) compat::SessionDetached(sinks_[i].ws_session);
     sinks_.clear();
     if (remote_target_id_) {
       devtools::RemoveTarget(remote_target_id_);
@@ -2398,7 +2403,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
       if (batch[i].command)
         DispatchFrom(batch[i].sink, batch[i].msg);
       else
-        Deliver(batch[i].sink, batch[i].msg);
+        DeliverCompat(batch[i].sink, batch[i].msg);
     }
   }
 
@@ -2460,6 +2465,21 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     }
   }
 
+  /* one backend message to one client. Remote clients pass through the
+     protocol compatibility layer first (tiny_compat.cc): it may rewrite the
+     message, replace the backend's answer to a missing method, hold back
+     what is its own, and puts the modern-protocol events next to the
+     original ones. */
+  void DeliverCompat(const DevToolsSink& sink, const std::string& json) {
+    if (sink.kind != kSinkRemote) {
+      Deliver(sink, json);
+      return;
+    }
+    compat::Outgoing out = compat::OnBackendMessage(sink.ws_session, json);
+    if (!out.drop) Deliver(sink, out.rewrite.empty() ? json : out.rewrite);
+    for (size_t i = 0; i < out.extra.size(); ++i) Deliver(sink, out.extra[i]);
+  }
+
   /* inspector backend -> clients (TinyDevToolsClient::sendProtocolMessage).
    * Blink calls this from inside its flush loop and clears the notification
    * queue only after that loop returns; delivering to the client here would
@@ -2494,7 +2514,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
       std::string out;
       base::JSONWriter::Write(*dict, &out);
       for (size_t i = 0; i < sinks_.size(); ++i)
-        if (sinks_[i].tag == tag) Deliver(sinks_[i], out);
+        if (sinks_[i].tag == tag) DeliverCompat(sinks_[i], out);
       return;
     }
     const bool is_response = dict && dict->HasKey("id");
@@ -2507,9 +2527,9 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
           Deliver(sinks_[i], json);
           ++matched;
         }
-      if (!matched && !sinks_.empty()) Deliver(sinks_[0], json);
+      if (!matched && !sinks_.empty()) DeliverCompat(sinks_[0], json);
     } else {
-      for (size_t i = 0; i < sinks_.size(); ++i) Deliver(sinks_[i], json);
+      for (size_t i = 0; i < sinks_.size(); ++i) DeliverCompat(sinks_[i], json);
     }
   }
 
@@ -2525,6 +2545,18 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
 
   /* client -> inspector backend */
   void DispatchFrom(const DevToolsSink& sink, const std::string& msg) {
+    /* remote clients: the protocol compatibility layer may rewrite the command
+       and sends commands of its own in the client's name (tiny_compat.cc) */
+    if (sink.kind == kSinkRemote) {
+      compat::Incoming in = compat::OnClientCommand(sink.ws_session, msg);
+      DispatchRaw(sink, in.rewrite.empty() ? msg : in.rewrite);
+      for (size_t i = 0; i < in.own.size(); ++i) DispatchRaw(sink, in.own[i]);
+      return;
+    }
+    DispatchRaw(sink, msg);
+  }
+
+  void DispatchRaw(const DevToolsSink& sink, const std::string& msg) {
     blink::WebDevToolsAgent* agent = EnsureAgent();
     if (!agent || msg.empty()) return;
     if (delivering_ > 0) {
@@ -2850,6 +2882,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
   void RemoteAttached(int session_id) override {
     if (!EnsureAgent()) return;
     AddSink(kSinkRemote, nullptr, nullptr, session_id);
+    compat::SessionAttached(session_id);
   }
   void RemoteMessage(int session_id, const char* utf8, size_t len) override {
     for (size_t i = 0; i < sinks_.size(); ++i)
@@ -2858,7 +2891,10 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
         return;
       }
   }
-  void RemoteDetached(int session_id) override { RemoveSink(kSinkRemote, session_id); }
+  void RemoteDetached(int session_id) override {
+    RemoveSink(kSinkRemote, session_id);
+    compat::SessionDetached(session_id);
+  }
 
   /* ---- script bridge (devtools host + native bindings) ---- */
   tiny_status EvalScriptRaw(const std::string& code) {

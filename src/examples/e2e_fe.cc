@@ -6,6 +6,7 @@
 #include <ws2tcpip.h>
 #include <winhttp.h>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 
@@ -691,5 +692,429 @@ E2E_TEST(remote_debugging) {
   View probe(300, 200, 1.0, nullptr);
   CHECK(Load(&probe, "<p id=p>still alive</p>"), "engine survives junk from the wire");
   CHECK_EQ(Js(&probe, "document.getElementById('p').textContent"), "still alive");
+  WSACleanup();
+}
+
+/* --------------------------------------- protocol compatibility layer
+ * DevTools front-ends of today's Chrome speak today's protocol; the engine's
+ * backend is Chromium 49's (1.1). tiny_compat.cc adapts between the two for
+ * remote sessions. These dialogs are the client side of that contract. */
+
+namespace {
+
+/* A scripted remote client. The server only runs while the engine pumps, so
+ * the script runs on a worker thread: every step sends one command (unless
+ * empty) and then listens for `wait_ms`. Responses and events land in
+ * `messages` in arrival order, one entry per frame; `at_step_end[i]` is the
+ * number of messages received by the end of step i. */
+struct WsStep {
+  std::string command;  /* empty: only listen */
+  int wait_ms;
+  WsStep(const std::string& c, int ms) : command(c), wait_ms(ms) {}
+};
+struct WsDialog {
+  int port;
+  std::string path;
+  std::vector<WsStep> steps;
+  std::vector<std::string> messages;
+  std::vector<size_t> at_step_end;
+  bool ok;
+  WsDialog() : port(0), ok(false) {}
+};
+
+bool WsHandshake(SOCKET s, int port, const char* path) {
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<u_short>(port));
+  addr.sin_addr.s_addr = htonl(0x7F000001);  /* 127.0.0.1 */
+  if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) return false;
+  const std::string req = std::string("GET ") + path +
+                          " HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                          "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                          "Sec-WebSocket-Version: 13\r\n\r\n";
+  if (send(s, req.data(), static_cast<int>(req.size()), 0) <= 0) return false;
+  std::string in;
+  while (in.find("\r\n\r\n") == std::string::npos)
+    if (!RecvSome(s, &in)) return false;
+  return in.find("101") != std::string::npos &&
+         in.find("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos;
+}
+
+/* one masked text frame (payload below 64 KB) */
+bool WsSendCommand(SOCKET s, const std::string& msg) {
+  std::string frame(1, static_cast<char>(static_cast<unsigned char>(0x81)));  /* FIN + text */
+  if (msg.size() < 126) {
+    frame += static_cast<char>(0x80 | static_cast<unsigned>(msg.size() & 0x7F));
+  } else {
+    frame += static_cast<char>(static_cast<unsigned char>(0x80 | 126));
+    frame += static_cast<char>(static_cast<unsigned>((msg.size() >> 8) & 0xFF));
+    frame += static_cast<char>(static_cast<unsigned>(msg.size() & 0xFF));
+  }
+  const char mask[4] = {0x11, 0x22, 0x33, 0x44};
+  frame.append(mask, 4);
+  for (size_t i = 0; i < msg.size(); ++i)
+    frame += static_cast<char>(msg[i] ^ mask[i % 4]);
+  return send(s, frame.data(), static_cast<int>(frame.size()), 0) > 0;
+}
+
+/* server frames are unmasked: take the text payloads out of the buffer */
+void WsTakeFrames(std::string* in, std::vector<std::string>* out) {
+  size_t pos = 0;
+  while (pos + 2 <= in->size()) {
+    const int opcode = (*in)[pos] & 0x0F;
+    unsigned long long len = static_cast<unsigned char>((*in)[pos + 1]) & 0x7F;
+    size_t off = pos + 2;
+    if (len == 126) {
+      if (off + 2 > in->size()) break;
+      len = (static_cast<unsigned char>((*in)[off]) << 8) |
+            static_cast<unsigned char>((*in)[off + 1]);
+      off += 2;
+    } else if (len == 127) {
+      if (off + 8 > in->size()) break;
+      len = 0;
+      for (int i = 0; i < 8; ++i)
+        len = (len << 8) | static_cast<unsigned char>((*in)[off + i]);
+      off += 8;
+    }
+    if (off + len > in->size()) break;  /* frame still arriving */
+    if (opcode == 0x1 || opcode == 0x0)
+      out->push_back(in->substr(off, static_cast<size_t>(len)));
+    in->erase(0, off + static_cast<size_t>(len));
+    pos = 0;
+  }
+}
+
+bool WsRunScript(WsDialog* d) {
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) return false;
+  DWORD timeout_ms = 8000;  /* the handshake: the server runs only while the engine pumps */
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),
+             sizeof(timeout_ms));
+  bool ok = WsHandshake(s, d->port, d->path.c_str());
+  timeout_ms = 40;  /* a listening step is a loop of short reads */
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),
+             sizeof(timeout_ms));
+  std::string in;
+  for (size_t i = 0; ok && i < d->steps.size(); ++i) {
+    if (!d->steps[i].command.empty()) ok = WsSendCommand(s, d->steps[i].command);
+    const ULONGLONG start = GetTickCount64();
+    while (ok && GetTickCount64() - start < static_cast<ULONGLONG>(d->steps[i].wait_ms)) {
+      char buf[65536];
+      const int n = recv(s, buf, sizeof(buf), 0);
+      if (n > 0) {
+        in.append(buf, n);
+        WsTakeFrames(&in, &d->messages);
+      } else if (n == 0 || WSAGetLastError() != WSAETIMEDOUT) {
+        ok = false;  /* closed or reset: the session is gone */
+      }
+    }
+    d->at_step_end.push_back(d->messages.size());
+  }
+  closesocket(s);
+  return ok;
+}
+
+DWORD WINAPI WsScriptThread(LPVOID p) {
+  WsDialog* d = static_cast<WsDialog*>(p);
+  d->ok = WsRunScript(d);
+  return 0;
+}
+
+bool RunWsDialog(WsDialog* d) {
+  HANDLE thread = CreateThread(nullptr, 0, &WsScriptThread, d, 0, nullptr);
+  if (!thread) return false;
+  ULONGLONG budget = 10000;
+  for (size_t i = 0; i < d->steps.size(); ++i) budget += static_cast<ULONGLONG>(d->steps[i].wait_ms);
+  const ULONGLONG start = GetTickCount64();
+  for (;;) {
+    const DWORD w = WaitForSingleObject(thread, 5);
+    if (w == WAIT_OBJECT_0) break;
+    if (GetTickCount64() - start > budget) break;
+    Pump(5);
+  }
+  CloseHandle(thread);
+  return d->ok;
+}
+
+/* the messages received during steps first_step..last_step (1-based) */
+std::vector<std::string> Slice(const WsDialog& d, size_t first_step, size_t last_step) {
+  std::vector<std::string> out;
+  if (first_step == 0 || first_step > last_step || d.at_step_end.size() < last_step) return out;
+  const size_t from = first_step == 1 ? 0 : d.at_step_end[first_step - 2];
+  out.assign(d.messages.begin() + from, d.messages.begin() + d.at_step_end[last_step - 1]);
+  return out;
+}
+
+std::string FindMessage(const std::vector<std::string>& messages, const char* needle) {
+  for (size_t i = 0; i < messages.size(); ++i)
+    if (messages[i].find(needle) != std::string::npos) return messages[i];
+  return std::string();
+}
+
+/* the messages containing `needle` */
+std::vector<std::string> With(const std::vector<std::string>& messages, const char* needle) {
+  std::vector<std::string> out;
+  for (size_t i = 0; i < messages.size(); ++i)
+    if (messages[i].find(needle) != std::string::npos) out.push_back(messages[i]);
+  return out;
+}
+
+/* where in `messages` the first one containing `needle` is */
+size_t IndexOf(const std::vector<std::string>& messages, const char* needle) {
+  for (size_t i = 0; i < messages.size(); ++i)
+    if (messages[i].find(needle) != std::string::npos) return i;
+  return std::string::npos;
+}
+
+/* TINY_E2E_DUMP=1: print everything a dialog received */
+void Dump(const char* label, const WsDialog& d) {
+  if (!getenv("TINY_E2E_DUMP")) return;
+  fprintf(stderr, "--- %s: %d messages\n", label, static_cast<int>(d.messages.size()));
+  for (size_t i = 0; i < d.messages.size(); ++i) fprintf(stderr, "  %s\n", d.messages[i].c_str());
+}
+
+/* how many messages answer a command id >= floor */
+size_t CountIdsFrom(const std::vector<std::string>& messages, int floor) {
+  size_t n = 0;
+  for (size_t i = 0; i < messages.size(); ++i) {
+    size_t at = 0;
+    for (;;) {
+      at = messages[i].find("\"id\":", at);
+      if (at == std::string::npos) break;
+      if (atoi(messages[i].c_str() + at + 5) >= floor) {
+        ++n;
+        break;
+      }
+      at += 5;
+    }
+  }
+  return n;
+}
+
+/* the number after `"key":` (0 when absent) */
+int NumberAfter(const std::string& text, const char* key) {
+  const size_t at = text.find(std::string("\"") + key + "\":");
+  return at == std::string::npos ? 0 : atoi(text.c_str() + at + strlen(key) + 3);
+}
+
+}  // namespace
+
+E2E_TEST(modern_frontend_compat) {
+  const int port = tinyGetRemoteDebuggingPort();
+  if (port <= 0) {
+    Fail(__FILE__, __LINE__, "remote debugging is off: run tiny_e2e --remote 0");
+    return;
+  }
+  /* the functions sit on lines 3 to 5 of the document (counted from 0); the
+   * last two lines print while the page loads, before any client is there */
+  const char* kUrl = "http://e2e.local/compat.html";
+  const std::string kHtml =
+      std::string("<!doctype html><html><head><meta charset=utf-8><title>compat</title></head>\n") +
+      "<body><p id=p>compat</p>\n<script>\n" +
+      "function hi(){ console.log('hi', {a:1}); console.warn('careful'); return 7; }\n" +
+      "function levels(){ console.info('i'); console.warn('w'); console.error('e'); console.debug('d'); }\n" +
+      "function boom(){ return undefinedFunction(); }\n" +
+      "console.log('early bird'); console.warn('early warning');\n" +
+      "</script></body></html>";
+  View v(600, 400, 1.0, nullptr);
+  Load(&v, kHtml, kUrl);
+  char* url = nullptr;
+  CHECK_EQ(tinyWebViewGetRemoteDebuggingUrl(v.view, &url), TINY_OK);
+  const std::string ws_url = url ? url : "";
+  tinyFreeString(url);
+  const size_t at_path = ws_url.find("/devtools/page/");
+  CHECK(at_path != std::string::npos, "the target has a remote debugging url");
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  const std::string target_path = ws_url.substr(at_path);
+  const size_t npos = std::string::npos;
+
+  /* A modern front-end starting up: it enables Runtime but never Console,
+   * and calls a good number of methods this backend does not have. */
+  WsDialog d;
+  d.port = port;
+  d.path = target_path;
+  d.steps.push_back(WsStep("{\"id\":1,\"method\":\"Runtime.enable\",\"params\":{}}", 500));
+  d.steps.push_back(WsStep("{\"id\":2,\"method\":\"Log.enable\",\"params\":{}}", 150));
+  d.steps.push_back(WsStep("{\"id\":3,\"method\":\"Target.setAutoAttach\",\"params\":{\"autoAttach\":true}}", 150));
+  d.steps.push_back(WsStep("{\"id\":4,\"method\":\"Runtime.getHeapUsage\",\"params\":{}}", 150));
+  d.steps.push_back(WsStep("{\"id\":5,\"method\":\"Overlay.setShowHinge\",\"params\":{}}", 150));
+  d.steps.push_back(WsStep("{\"id\":6,\"method\":\"No.suchMethod\",\"params\":{}}", 150));
+  /* the page logs and throws while the client has only Runtime enabled */
+  d.steps.push_back(WsStep("{\"id\":7,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"hi()\",\"returnByValue\":true}}", 400));
+  d.steps.push_back(WsStep("{\"id\":8,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"setTimeout(function(){ boom(); }, 0); 0\",\"returnByValue\":true}}", 700));
+  d.steps.push_back(WsStep("{\"id\":9,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"levels()\",\"returnByValue\":true}}", 400));
+  CHECK(RunWsDialog(&d), "a scripted remote client runs its dialog");
+  Dump("startup", d);
+
+  /* execution contexts: this backend only announces them as they are
+   * created, so a client attaching after the page loaded has to be told */
+  const std::string context = FindMessage(Slice(d, 1, 1), "\"method\":\"Runtime.executionContextCreated\"");
+  CHECK(!context.empty(), "Runtime.enable reports the page's execution context to a late client");
+  CHECK(context.find("\"executionContextId\":") != npos && context.find("\"auxData\":") != npos &&
+            context.find("\"isDefault\":true") != npos && context.find("\"frameId\":\"") != npos,
+        "...saying which context and frame it is, and that it is the page's main world");
+  CHECK(!FindMessage(Slice(d, 1, 1), "\"id\":1,\"result\":{}").empty(), "Runtime.enable is answered");
+
+  /* what the page printed before any client was there: enabling Console
+   * makes the backend send what the page stored so far */
+  const size_t context_at = IndexOf(Slice(d, 1, 1), "\"method\":\"Runtime.executionContextCreated\"");
+  const size_t replay_at = IndexOf(Slice(d, 1, 1), "\"method\":\"Runtime.consoleAPICalled\"");
+  const std::vector<std::string> printed = With(Slice(d, 1, 1), "\"method\":\"Runtime.consoleAPICalled\"");
+  CHECK(replay_at != npos && context_at < replay_at, "the context is reported before any output");
+  CHECK(printed.size() == 2 && FindMessage(printed, "\"value\":\"early bird\"").find("\"type\":\"log\"") != npos &&
+            FindMessage(printed, "\"value\":\"early warning\"").find("\"type\":\"warning\"") != npos,
+        "the output from before the client attached is replayed, with its level");
+  CHECK(With(d.messages, "\"method\":\"Console.messageAdded\"").empty(),
+        "the old event is not passed on: modern front-ends have no Console domain");
+
+  /* methods the backend does not have */
+  CHECK(!FindMessage(Slice(d, 2, 2), "\"id\":2,\"result\":{}").empty(), "Log.enable is acknowledged");
+  CHECK(!FindMessage(Slice(d, 3, 3), "\"id\":3,\"result\":{}").empty(), "Target.setAutoAttach is acknowledged");
+  CHECK(!FindMessage(Slice(d, 4, 4), "\"id\":4,\"result\":{\"totalSize\":0,\"usedSize\":0}").empty(),
+        "Runtime.getHeapUsage answers with the fields the caller reads");
+  CHECK(!FindMessage(Slice(d, 5, 5), "\"id\":5,\"result\":{}").empty(), "Overlay.* without an equivalent is acknowledged");
+  const std::string unknown = FindMessage(Slice(d, 6, 6), "\"id\":6");
+  CHECK(unknown.find("\"error\"") != npos && unknown.find("-32601") != npos,
+        "a method nobody answers still gets the backend's error");
+
+  /* console output in the modern events */
+  const std::vector<std::string> logged = Slice(d, 7, 7);
+  CHECK(!FindMessage(logged, "\"id\":7,\"result\":{\"result\":{\"type\":\"number\",\"value\":7").empty(),
+        "the evaluation itself is answered");
+  /* (the JSON on the wire is written with its keys in alphabetical order, so
+   * checks look for one field at a time) */
+  const std::vector<std::string> calls = With(Slice(d, 7, 7), "\"method\":\"Runtime.consoleAPICalled\"");
+  CHECK(calls.size() == 2, "one Runtime.consoleAPICalled per console call");
+  const std::string call = FindMessage(calls, "\"type\":\"log\"");
+  CHECK(call.find("\"args\":[{\"type\":\"string\",\"value\":\"hi\"}") != npos &&
+            call.find("\"className\":\"Object\"") != npos,
+        "a console call arrives as Runtime.consoleAPICalled, arguments and object previews included");
+  CHECK(call.find("\"stackTrace\":{\"callFrames\":[{") != npos,
+        "...with its stack in the modern shape (frames wrapped in an object)");
+  /* this backend files warn, error, info and debug calls as plain "log" and
+   * tells them apart by level only: the type has to say it */
+  CHECK(FindMessage(calls, "\"type\":\"warning\"").find("\"value\":\"careful\"") != npos,
+        "...and a warning as a warning");
+  const std::vector<std::string> leveled = With(Slice(d, 9, 9), "\"method\":\"Runtime.consoleAPICalled\"");
+  CHECK(leveled.size() == 4 && !FindMessage(leveled, "\"type\":\"info\"").empty() &&
+            !FindMessage(leveled, "\"type\":\"warning\"").empty() &&
+            !FindMessage(leveled, "\"type\":\"error\"").empty() &&
+            !FindMessage(leveled, "\"type\":\"debug\"").empty(),
+        "info, warning, error and debug calls carry their level as the type");
+  const std::string thrown = FindMessage(Slice(d, 8, 8), "\"method\":\"Runtime.exceptionThrown\"");
+  CHECK(thrown.find("\"text\":\"Uncaught\"") != npos &&
+            thrown.find("\"description\":\"ReferenceError: undefinedFunction is not defined\"") != npos &&
+            thrown.find("\"className\":\"ReferenceError\"") != npos && thrown.find("\"exceptionId\":") != npos,
+        "an uncaught exception arrives as Runtime.exceptionThrown");
+  CHECK(thrown.find("\"stackTrace\":{\"callFrames\":[{\"columnNumber\":") != npos,
+        "...with a stack (required by the modern protocol)");
+  CHECK(static_cast<int>(CountIdsFrom(d.messages, 90000000)) == 0, "the client never sees the answers to the layer's own commands");
+
+  /* a breakpoint the modern way: the place travels in params.location */
+  WsDialog bp;
+  bp.port = port;
+  bp.path = target_path;
+  bp.steps.push_back(WsStep("{\"id\":1,\"method\":\"Runtime.enable\",\"params\":{}}", 250));
+  bp.steps.push_back(WsStep("{\"id\":2,\"method\":\"Debugger.enable\",\"params\":{}}", 300));
+  bp.steps.push_back(WsStep(std::string("{\"id\":3,\"method\":\"Debugger.setBreakpointByUrl\",\"params\":") +
+                           "{\"location\":{\"url\":\"" + kUrl + "\",\"lineNumber\":3},\"condition\":\"\"}}", 300));
+  bp.steps.push_back(WsStep("{\"id\":4,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"hi()\",\"returnByValue\":true}}", 900));
+  bp.steps.push_back(WsStep("{\"id\":5,\"method\":\"Debugger.resume\",\"params\":{}}", 900));
+  CHECK(RunWsDialog(&bp), "the breakpoint dialog runs");
+  Dump("breakpoint", bp);
+  const std::string set = FindMessage(Slice(bp, 3, 3), "\"id\":3,\"result\":{\"breakpointId\":");
+  CHECK(!set.empty(), "a breakpoint set with params.location is accepted");
+  const size_t id_at = set.find("\"breakpointId\":\"");
+  const std::string breakpoint_id = id_at == npos ? "" : set.substr(id_at + 16, set.find('"', id_at + 16) - id_at - 16);
+  const std::string paused = FindMessage(Slice(bp, 4, 4), "\"method\":\"Debugger.paused\"");
+  CHECK(!breakpoint_id.empty() && paused.find(breakpoint_id) != npos && paused.find("\"lineNumber\":3") != npos,
+        "the page pauses on it, on the requested line");
+  CHECK(FindMessage(Slice(bp, 4, 4), "\"id\":4").empty(), "...and the evaluation waits while it is paused");
+  const std::string resumed = FindMessage(Slice(bp, 5, 5), "\"id\":4,\"result\":");
+  CHECK(resumed.find("\"value\":7") != npos, "resuming completes the evaluation");
+
+  /* commands that moved to another domain or were renamed. Page.enable comes
+   * first, as it does from a real front-end: this backend runs the scripts
+   * registered for new documents only once its page agent is enabled. */
+  WsDialog moved;
+  moved.port = port;
+  moved.path = target_path;
+  moved.steps.push_back(WsStep("{\"id\":1,\"method\":\"Page.enable\",\"params\":{}}", 250));
+  moved.steps.push_back(WsStep("{\"id\":2,\"method\":\"DOM.enable\",\"params\":{}}", 150));
+  moved.steps.push_back(WsStep("{\"id\":3,\"method\":\"DOM.getDocument\",\"params\":{}}", 300));
+  moved.steps.push_back(WsStep("{\"id\":4,\"method\":\"DOM.querySelector\",\"params\":{\"nodeId\":1,\"selector\":\"p\"}}", 300));
+  moved.steps.push_back(WsStep("{\"id\":5,\"method\":\"Overlay.setInspectMode\",\"params\":{\"mode\":\"none\"}}", 200));
+  moved.steps.push_back(WsStep("{\"id\":6,\"method\":\"Page.addScriptToEvaluateOnNewDocument\",\"params\":{\"scriptSource\":\"window.__early = 41 + 1\"}}", 200));
+  CHECK(RunWsDialog(&moved), "the moved-commands dialog runs");
+  Dump("moved", moved);
+  const std::string found = FindMessage(Slice(moved, 4, 4), "\"id\":4,\"result\":{\"nodeId\":");
+  CHECK(!found.empty(), "the paragraph is found");
+  const int node = NumberAfter(found, "nodeId");
+  CHECK(node > 1, "...with a node id");
+  CHECK(!FindMessage(Slice(moved, 5, 5), "\"id\":5,\"result\":{}").empty(),
+        "Overlay.setInspectMode reaches DOM.setInspectMode");
+  CHECK(!FindMessage(Slice(moved, 6, 6), "\"id\":6,\"result\":{\"identifier\":").empty(),
+        "Page.addScriptToEvaluateOnNewDocument reaches Page.addScriptToEvaluateOnLoad");
+  WsDialog highlight;
+  highlight.port = port;
+  highlight.path = target_path;
+  highlight.steps.push_back(WsStep(std::string("{\"id\":1,\"method\":\"Overlay.highlightNode\",\"params\":{\"nodeId\":") +
+                                  ToStr(node) +
+                                  ",\"highlightConfig\":{\"showInfo\":true,\"contentColor\":\"#ff0000\","
+                                  "\"paddingColor\":\"#00ff00\",\"borderColor\":\"#0000ff\",\"marginColor\":\"#ffff00\"}}}", 300));
+  highlight.steps.push_back(WsStep("{\"id\":2,\"method\":\"Overlay.hideHighlight\",\"params\":{}}", 200));
+  CHECK(RunWsDialog(&highlight), "the highlight dialog runs");
+  Dump("highlight", highlight);
+  CHECK(!FindMessage(Slice(highlight, 1, 1), "\"id\":1,\"result\":{}").empty(),
+        "Overlay.highlightNode reaches DOM.highlightNode");
+  CHECK(!FindMessage(Slice(highlight, 2, 2), "\"id\":2,\"result\":{}").empty(),
+        "Overlay.hideHighlight reaches DOM.hideHighlight");
+  /* a new document at the same address (the address is not on the network,
+   * so the harness loads the html again instead of reloading) */
+  CHECK(Load(&v, kHtml, kUrl), "a new document after registering an early script");
+  const std::string early = Js(&v, "String(window.__early)");
+  if (early != "42") fprintf(stderr, "  window.__early is '%s'\n", early.c_str());
+  CHECK(early == "42", "the early script runs on the new document (window.__early == 42)");
+
+  /* the protocol the engine already speaks is untouched: a client of the old
+   * protocol, one that enables Console itself, gets its events exactly as
+   * before - the original one, and nothing translated next to it */
+  WsDialog old;
+  old.port = port;
+  old.path = target_path;
+  old.steps.push_back(WsStep("{\"id\":1,\"method\":\"Console.enable\",\"params\":{}}", 200));
+  old.steps.push_back(WsStep("{\"id\":2,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"console.log('both')\",\"returnByValue\":true}}", 400));
+  CHECK(RunWsDialog(&old), "a client of the old protocol runs its dialog");
+  Dump("old protocol", old);
+  CHECK(!FindMessage(Slice(old, 2, 2), "\"method\":\"Console.messageAdded\"").empty() &&
+            With(Slice(old, 2, 2), "Runtime.consoleAPICalled").empty() &&
+            With(old.messages, "Runtime.executionContextCreated").empty(),
+        "the old event still arrives, and nothing translated next to it");
+
+  /* with a host session attached the kernel tags command ids: the layer's
+   * own answers travel the tagged route too and must vanish there */
+  Cdp host(&v);
+  host.Attach();
+  WsDialog tagged;
+  tagged.port = port;
+  tagged.path = target_path;
+  tagged.steps.push_back(WsStep("{\"id\":1,\"method\":\"Runtime.enable\",\"params\":{}}", 500));
+  tagged.steps.push_back(WsStep("{\"id\":2,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"console.log('tagged')\",\"returnByValue\":true}}", 400));
+  tagged.steps.push_back(WsStep("{\"id\":3,\"method\":\"Log.enable\",\"params\":{}}", 200));
+  CHECK(RunWsDialog(&tagged), "a remote client runs its dialog while a host session is attached");
+  Dump("tagged", tagged);
+  CHECK(!FindMessage(Slice(tagged, 1, 1), "\"id\":1,\"result\":{}").empty() &&
+            !FindMessage(Slice(tagged, 1, 1), "\"method\":\"Runtime.executionContextCreated\"").empty(),
+        "answers and the context report come back over the tagged route");
+  const std::string tagged_call = FindMessage(Slice(tagged, 2, 2), "\"method\":\"Runtime.consoleAPICalled\"");
+  CHECK(tagged_call.find("\"value\":\"tagged\"") != npos, "console output arrives over the tagged route");
+  CHECK(!FindMessage(Slice(tagged, 3, 3), "\"id\":3,\"result\":{}").empty(), "answers to missing methods too");
+  CHECK(static_cast<int>(CountIdsFrom(tagged.messages, 90000000)) == 0, "the layer's own answers do not reach the remote client");
+  Pump(150);
+  CHECK(static_cast<int>(CountIdsFrom(host.msgs, 90000000)) == 0, "...nor the host session");
+  host.Detach();
+  CHECK(Js(&v, "document.title") == "compat", "the page is intact");
   WSACleanup();
 }

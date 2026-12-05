@@ -120,6 +120,7 @@ shared_library(target_name) {
     "tiny_blob.cc",
     "tiny_body.cc",
     "tiny_clipboard.cc",
+    "tiny_compat.cc",
     "tiny_cookies.cc",
     "tiny_core.cc",
     "tiny_devtools.cc",

@@ -304,4 +304,7 @@ Node 绑定仍然只有 x64。
 - **尺寸**：按 CSS 像素取 1200×800（小屏取工作区的 85%），居中。原来写死 1000×700 **物理**像素：150% 的屏上只剩约 667×467 个 CSS 像素，三栏挤成一团。
 - **缩放**：和 Chrome 的 DevTools 一样，Ctrl + `+` / `-` / `0`（步进 0.33…3）。M49 前端自己没有缩放；实现是让前端的一个 CSS 像素覆盖更多设备像素（device scale × 缩放），被检页面不受影响。脚本在 `__tinyEmbedder` 注入之后装进前端文档，经 `tinySetZoom` 回到内核。
 - **部署**：前端目录与远程调试服务器统一（`TINY_DEVTOOLS_FE` → DLL 旁 → exe 旁 → 源码树 `out\devtools_fe`），打包时带上 `devtools.js` 和 `Images/`。此前没有源码树就打不开（docs/00 #66、#68）。
-- **现代前端不能直接替换**：内核后端报 Protocol-Version 1.1，没有 Target / Log / Browser / Storage / Performance 等域；只开 `Runtime.enable` 时页面日志不产生任何 Runtime 事件（只有 `Console.enable` 时的 `Console.messageAdded`）。新版 Chrome DevTools 接到远程调试口上能看元素、网络、堆快照，但控制台收不到页面输出，启动即报一批 wasn't found。要像新版只有两条路：在后端补兼容事件，或给 M49 前端换皮（它没有主题入口，组件样式在各自的 shadow root 里，只能近似）。
+- **现代前端：在后端补兼容（2026-12-06）**。内核后端报 Protocol-Version 1.1；今天 Chrome 的 DevTools 前端启动时调的 78 个方法里 45 个这里没有，页面日志又只走 `Console.messageAdded`（现代前端不再监听）—— 直接接上去，元素 / 网络 / 堆快照能看，控制台却是空的。现在内核里有一层协议兼容：`src/tiny_compat.{h,cc}`，**只作用于远程会话**，内核里只有收发两路加会话挂接/脱离共 5 处调用，内置的 M49 前端和宿主回调不经过它。它把控制台输出译成现代事件、给缺失的方法按形状补应答、翻译改了形状或搬了域的命令，并给晚到的客户端报告执行上下文（细节与实测见 docs/00 #69–#71）。
+  - **怎么用**：系统 Chrome 打开 `chrome://inspect/#devices` → 勾 Discover network targets → Configure 里加 `127.0.0.1:<远程调试端口>` → 目标出现后点 inspect。
+  - **实测（Chrome 158）**：控制台（含页面加载时的输出、在提示符里求值）、元素与样式、网络、源代码可用。Lighthouse / Performance 面板依赖这里没有的域（Tracing 之外的性能域、Storage、Audits 的新接口），能打开但出不了结果；前端内部还剩 4 条 `Runtime.compileScript` 的报错，是新版控制台求值的第一次尝试，失败后自动退回 `Runtime.evaluate`。
+  - 自己写了 CDP 客户端的宿主不受影响：只有「只开 Runtime、不开 Console」的远程客户端才按现代前端对待；开了 `Console.enable` 的客户端收到的和以前一模一样。
