@@ -4079,6 +4079,20 @@ void EngineInit() {
    * this at renderer startup; without it g_mapped_natives stays null and
    * gin derefs it. Files are looked up next to the host executable. */
   EngLog("load v8 startup blobs");
+  /* Chrome's renderer process turns this on at startup
+   * (content/renderer/render_process_impl.cc) and Blink's GC hooks are
+   * written for it: in a scavenge Blink's MinorGCUnmodifiedWrapperVisitor
+   * marks the wrapper of every node that has event listeners "active" so
+   * that it survives. V8 stores "active" and "partially dependent" in the
+   * same flag bit; with the switch off that same bit means "not a scavenge
+   * root", so the wrapper was collected by the very next scavenge, the
+   * reference from it to the listener function went with it, and the first
+   * major GC then freed the listener function: a page's anonymous listeners
+   * stopped answering as soon as anything made the engine collect (opening
+   * the DevTools window does). This V8 takes the exact length of the
+   * switch, not -1. */
+  static const char kScavengeFlag[] = "--scavenge_reclaim_unmodified_objects";
+  v8::V8::SetFlagsFromString(kScavengeFlag, static_cast<int>(sizeof(kScavengeFlag) - 1));
   gin::V8Initializer::LoadV8Natives();
   gin::V8Initializer::LoadV8Snapshot();
   EngLog("blink::initialize (gin owns v8 startup)");

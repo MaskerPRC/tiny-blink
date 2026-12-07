@@ -1212,6 +1212,106 @@ E2E_TEST(devtools_window_reopen) {
   fe.view = nullptr;  /* the page view owns the front-end view */
 }
 
+/* the messages Windows posts for a left click at a device-px point of a
+ * window, sent straight to it; what the page recorded - its listeners'
+ * "type:clientX,clientY:target" - after the click */
+std::string WindowClick(HWND hwnd, int device_x, int device_y, View* v) {
+  Js(v, "window.__ev.length=0");
+  const LPARAM lp = MAKELPARAM(device_x, device_y);
+  SendMessageW(hwnd, WM_MOUSEMOVE, 0, lp);
+  SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+  SendMessageW(hwnd, WM_LBUTTONUP, 0, lp);
+  Pump(30);
+  return Js(v, "window.__ev.join('|')");
+}
+
+/* A page laid out at 150% in a window of its own, as an installer's is, with
+ * its DevTools opened the way an embedder opens it (right after the page
+ * starts loading) and then closed - by the X button, by F12: a click the user
+ * makes on the page has to land where the page has drawn the thing, in CSS px
+ * = device px / scale, at every step. (Reported from the real installer: with
+ * the DevTools window gone not one button answered the mouse.) */
+E2E_TEST(devtools_window_page_input) {
+  const double kScale = 1.5;
+  View v(880, 620, kScale, nullptr, false);  /* wraps the window's view */
+  View fe(0, 0, 1.0, nullptr, false);
+  const char* kBooted =
+      "typeof WebInspector!=='undefined'&&!!WebInspector.targetManager&&"
+      "!!WebInspector.targetManager.mainTarget()";
+  const char* kInside =
+      "mousedown:300,140:b|mouseup:300,140:b|click:300,140:b";
+  TinyWebWindowConfig wc;
+  memset(&wc, 0, sizeof(wc));
+  wc.struct_size = sizeof(wc);
+  wc.x = -20000;  /* the harness shows no windows; keep it off the desktop anyway */
+  wc.y = -20000;
+  wc.width = 880 * static_cast<int>(kScale);
+  wc.height = 620 * static_cast<int>(kScale);
+  wc.utf8_title = "e2e scaled page";
+  wc.frameless = 1;
+  wc.transparent = 1;
+  wc.device_scale_factor = kScale;
+  wc.size_is_logical = 0;
+  wc.delegate = &v.dg;
+  TinyWebWindow* win = tinyWebWindowCreate(&wc);
+  CHECK(win != nullptr, "scaled page window created");
+  if (!win) return;
+  HWND hwnd = static_cast<HWND>(tinyWebWindowGetHandle(win));
+  v.view = tinyWebWindowGetWebView(win);
+  const std::string html =
+      "<!DOCTYPE html><html><head><style>html,body{margin:0;background:#fff}"
+      "#b{position:absolute;left:200px;top:100px;width:200px;height:150px;background:#f00}</style></head>"
+      "<body><div id='b'></div><script>"
+      "window.__ev=[];"
+      "['mousedown','mouseup','click'].forEach(function(t){"
+      "document.addEventListener(t,function(e){"
+      "window.__ev.push(t+':'+e.clientX+','+e.clientY+':'+(e.target.id||e.target.tagName));"
+      "},true);});</script></body></html>";
+  CHECK_EQ(tinyWebViewLoadHTML(v.view, html.c_str(), "http://e2e.local/input.html"), TINY_OK);
+  CHECK_EQ(tinyWebViewOpenDevTools(v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 400 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(v.view);
+  }
+  CHECK(fe.view != nullptr, "the DevTools window opens for the scaled page");
+  if (!fe.view) return;
+  CHECK(WaitJs(&fe, kBooted, 25000), "the front-end loads and connects to the page");
+  CHECK_EQ(Js(&v, "devicePixelRatio"), "1.5");
+  /* device (450,210) is CSS (300,140): the middle of #b */
+  CHECK_EQ(WindowClick(hwnd, 450, 210, &v), kInside);
+
+  /* closed the way the X button does */
+  HWND devtools = FindDevToolsWindow();
+  CHECK(devtools != nullptr, "the DevTools window exists");
+  if (devtools) PostMessageW(devtools, WM_CLOSE, 0, 0);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr, "closed");
+  fe.view = nullptr;
+  CHECK_EQ(WindowClick(hwnd, 450, 210, &v), kInside);
+
+  /* opened and closed again with F12 in the page */
+  PressF12(v.view);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(v.view);
+  }
+  CHECK(fe.view != nullptr, "F12 opens the DevTools window again");
+  if (fe.view) {
+    CHECK(WaitJs(&fe, kBooted, 25000), "the front-end loads and connects to the page");
+    CHECK_EQ(WindowClick(hwnd, 450, 210, &v), kInside);
+    PressF12(v.view);
+    Pump(400);
+    fe.view = nullptr;
+    CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr && FindDevToolsWindow() == nullptr,
+          "F12 closes it again");
+  }
+  CHECK_EQ(WindowClick(hwnd, 450, 210, &v), kInside);
+
+  SendMessageW(hwnd, WM_CLOSE, 0, 0);
+  CHECK(IsWindow(hwnd) == 0, "scaled page window gone");
+  v.view = nullptr;
+}
+
 /* The built-in DevTools window reads its front-end from the directory the
  * remote debugging server serves (TINY_DEVTOOLS_FE, devtools_fe/ next to the
  * DLL or the exe, the tree's out\devtools_fe) - not from the source tree
