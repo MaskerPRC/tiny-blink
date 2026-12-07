@@ -1,0 +1,1016 @@
+/* ==========================================================================
+   tiny-blink DevTools theme: the look of the current Chrome DevTools on the
+   Blink 49 front-end that the built-in DevTools window renders.
+
+   tiny_theme.js adds this sheet to every tree scope the front-end creates.
+   Order does not matter there: every selector below is given three classes
+   more weight than it is written with, so a rule here beats the front-end's
+   rules for the same elements wherever they are - including its own
+   dark-theme rules. What the front-end marks !important has to be marked
+   !important here too.
+
+   The values are measured on Chrome 158's DevTools (light and dark), not
+   guessed: colours are its design tokens, rectangles are its layout. They
+   are set once at the top; the dark scheme is the front-end's own
+   Settings > Theme > Dark, which turns the same tokens over.
+
+   Blink 49 limits what can be used here: no flex gap, inset, sticky,
+   unprefixed filter, :is(), user-select, backdrop-filter, clamp(),
+   color-mix(); custom properties, var() and :host-context() work. And no
+   CSS filter on anything that is overflow:hidden - the engine drops the
+   filter's output outside such a box.
+   ========================================================================== */
+
+/* ---- 1. tokens ---------------------------------------------------------- */
+
+:root,
+:host {
+    --t-surface: #ffffff;                 /* --sys-color-surface: panels */
+    --t-surface-toolbar: #ffffff;         /* toolbars: white in light, a step darker in dark */
+    --t-surface-tinted: #edf2fa;          /* --sys-color-base-container: tab bars, filter fields */
+    --t-surface-2: #f7f9fd;               /* --sys-color-surface2: grid headers */
+    --t-surface-neutral: #f2f2f2;         /* --sys-color-neutral-container */
+    --t-text: #1f1f1f;                    /* --sys-color-on-surface */
+    --t-text-secondary: #474747;          /* --sys-color-on-surface-secondary */
+    --t-text-tertiary: #757575;           /* --sys-color-on-surface-light */
+    --t-accent: #0b57d0;                  /* --sys-color-primary */
+    --t-accent-bright: #1b6ef3;           /* --sys-color-primary-bright */
+    --t-on-accent: #ffffff;               /* --sys-color-on-primary */
+    --t-outline: #747775;                 /* --sys-color-outline */
+    --t-outline-soft: #c7c7c7;            /* --sys-color-neutral-outline */
+    --t-divider: #d3e3fd;                 /* --sys-color-divider */
+    --t-selected: #d3e3fd;                /* --sys-color-tonal-container: selected rows, tabs */
+    --t-on-selected: #041e49;             /* --sys-color-on-tonal-container */
+    --t-hover: rgba(31, 31, 31, 0.06);    /* --sys-color-state-hover-on-subtle */
+    --t-scrollbar: rgba(31, 31, 31, 0.22);
+    --t-scrollbar-hover: rgba(31, 31, 31, 0.42);
+    --t-error: #b3261e;                   /* --sys-color-error */
+    --t-error-surface: rgb(252, 235, 235); /* --sys-color-surface-error */
+    --t-warning: rgb(151, 103, 0);        /* --sys-color-yellow */
+    --t-warning-surface: rgb(254, 246, 213); /* --sys-color-surface-yellow */
+    --t-warning-text: #1f1f1f;            /* a warning's text is ordinary text in light */
+    --t-highlight: rgb(253, 243, 170);    /* --sys-color-yellow-container: filter matches */
+    --t-link: #0b57d0;                    /* --sys-color-primary */
+    /* syntax: --sys-color-token-* */
+    --t-tag: rgb(142, 0, 75);
+    --t-attribute: rgb(159, 67, 18);
+    --t-attribute-value: rgb(8, 66, 160);
+    --t-comment: rgb(20, 108, 46);
+    --t-keyword: rgb(185, 0, 99);
+    --t-string: #b3261e;
+    --t-number: rgb(11, 87, 208);
+    --t-property: rgb(220, 54, 46);       /* token-property-special: CSS property names */
+    --t-definition: rgb(8, 66, 160);
+    --t-atom: rgb(6, 46, 111);
+    --t-meta: #8f8f8f;
+    --t-subtle: #757575;
+    --t-pseudo-element: rgb(11, 87, 208);
+}
+
+.-theme-with-dark-background,
+:host-context(.-theme-with-dark-background) {
+    --t-surface: #1f1f1f;
+    --t-surface-toolbar: #282828;
+    --t-surface-tinted: #3c3c3c;
+    --t-surface-2: #28292a;
+    --t-surface-neutral: #3c3c3c;
+    --t-text: #e3e3e3;
+    --t-text-secondary: #c7c7c7;
+    --t-text-tertiary: #8f8f8f;
+    --t-accent: #a8c7fa;
+    --t-accent-bright: #7cacf8;
+    --t-on-accent: #062e6f;
+    --t-outline: #8e918f;
+    --t-outline-soft: #757575;
+    --t-divider: #5e5e5e;
+    --t-selected: #004a77;
+    --t-on-selected: #c2e7ff;
+    --t-hover: rgba(253, 252, 251, 0.12);
+    --t-scrollbar: rgba(253, 252, 251, 0.22);
+    --t-scrollbar-hover: rgba(253, 252, 251, 0.42);
+    --t-error: #f2b8b5;
+    --t-error-surface: rgb(78, 53, 52);
+    --t-warning: rgb(253, 224, 71);
+    --t-warning-surface: rgb(65, 60, 38);
+    --t-warning-text: rgb(253, 224, 71);  /* --sys-color-yellow */
+    --t-highlight: rgb(92, 67, 0);
+    --t-link: #a8c7fa;
+    --t-tag: rgb(124, 172, 248);
+    --t-attribute: rgb(168, 199, 250);
+    --t-attribute-value: rgb(254, 141, 89);
+    --t-comment: #ababab;
+    --t-keyword: rgb(191, 103, 255);
+    --t-string: rgb(254, 141, 89);
+    --t-number: rgb(196, 238, 208);
+    --t-property: rgb(92, 213, 251);
+    --t-definition: rgb(124, 172, 248);
+    --t-atom: rgb(196, 238, 208);
+    --t-meta: #8f8f8f;
+    --t-subtle: #8f8f8f;
+    --t-pseudo-element: rgb(255, 132, 175);
+}
+
+/* ---- 2. base ------------------------------------------------------------ */
+
+body,
+.root-view,
+.panel {
+    color: var(--t-text);
+    background-color: var(--t-surface);
+}
+
+::selection {
+    background-color: var(--t-selected);
+    color: var(--t-on-selected);
+}
+
+a,
+.link {
+    color: var(--t-link);
+}
+
+input {
+    background-color: var(--t-surface);
+    color: var(--t-text);
+}
+
+input[type="search"]:focus,
+input[type="text"]:focus {
+    outline: auto 5px var(--t-accent);
+}
+
+.editing,
+.editing * {
+    color: var(--t-text) !important;
+    background-color: var(--t-surface) !important;
+}
+
+.tabbed-pane-content.has-no-tabs {
+    background-color: var(--t-surface);
+}
+
+.tabbed-pane-placeholder {
+    text-shadow: none;
+}
+
+/* slim scrollbars with no arrow buttons, the way DevTools draws its own */
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-track-piece {
+    background-color: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background-color: var(--t-scrollbar);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background-color: var(--t-scrollbar-hover);
+}
+
+::-webkit-scrollbar-corner {
+    background-color: transparent;
+}
+
+::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+/* ---- 3. tab bars -------------------------------------------------------- */
+
+/* a tinted bar with a hairline under it; the selected tab is marked by an
+   accent-coloured line, not by a framed box (tab: 28px, so that it covers the
+   bar's hairline; the current DevTools measures the same) */
+.tabbed-pane-header,
+.sidebar-tabbed-pane .tabbed-pane-header {
+    background-color: var(--t-surface-tinted);
+    border-bottom: 1px solid var(--t-divider);
+}
+
+.tabbed-pane-header-tab,
+.tabbed-pane-header-tab.selected {
+    height: 28px;
+    margin: 0;
+    padding: 0 10px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    line-height: 16px;
+    color: var(--t-text-secondary);
+    background-color: transparent;
+    box-shadow: none;
+    text-shadow: none;
+}
+
+/* the front-end's own animated marker under the selected tab: the tab's
+   border takes its place */
+.tabbed-pane-tab-slider {
+    display: none;
+}
+
+.tabbed-pane-header-tab-title {
+    color: inherit;
+}
+
+.tabbed-pane-header-tab:hover,
+.tabbed-pane-header-tab.selected:hover {
+    color: var(--t-text);
+    background-color: var(--t-hover);
+}
+
+.tabbed-pane-header-tab.selected {
+    color: var(--t-accent);
+    border-bottom-color: var(--t-accent);
+    background-color: transparent;
+}
+
+.tabbed-pane-header-tab.selected:hover {
+    color: var(--t-accent);
+}
+
+.tabbed-pane-header-tab.dragging {
+    box-shadow: var(--t-divider) 0 2px 0 0;
+}
+
+.tabbed-pane-header-tabs-drop-down-container > .glyph {
+    background-color: var(--t-text-secondary);
+}
+
+.tabbed-pane-header-tabs-drop-down-container:hover {
+    background-color: var(--t-hover);
+}
+
+/* the tabs of the Settings screen, a column at the left */
+.tabbed-pane-shadow.vertical-tab-layout .tabbed-pane-header-tab {
+    height: 26px;
+    border: none;
+    border-left: 6px solid transparent;
+    border-radius: 0;
+    line-height: 16px;
+    color: var(--t-text-secondary);
+    background-color: transparent;
+}
+
+.tabbed-pane-shadow.vertical-tab-layout .tabbed-pane-header-tab:hover {
+    background-color: var(--t-hover);
+    color: var(--t-text);
+}
+
+.tabbed-pane-shadow.vertical-tab-layout .tabbed-pane-header-tab.selected {
+    color: var(--t-accent);
+    border-left-color: var(--t-accent);
+    background-color: transparent;
+    font-weight: normal;
+}
+
+/* ---- 4. toolbars -------------------------------------------------------- */
+
+/* the bars of the panels; the ones inside a tab bar keep the bar's tint */
+.console-view > .toolbar,
+.panel.network > .toolbar,
+.styles-sidebar-pane-toolbar-container,
+.network-summary-bar,
+.sources-toolbar {
+    background-color: var(--t-surface-toolbar);
+}
+
+.console-view > .toolbar,
+.panel.network > .toolbar,
+.styles-sidebar-pane-toolbar,
+.network-summary-bar,
+.sources-toolbar {
+    border-top-color: var(--t-divider);
+    border-bottom-color: var(--t-divider);
+}
+
+.scripts-debug-toolbar {
+    background-color: var(--t-surface-tinted);
+    border-bottom-color: var(--t-divider);
+}
+
+.toolbar-item,
+.toolbar-text,
+.toolbar-text-glyph {
+    color: var(--t-text-secondary);
+}
+
+.toolbar-glyph,
+.long-click-glyph {
+    background-color: var(--t-text-secondary);
+}
+
+.toolbar-dropdown-arrow {
+    background-color: var(--t-text-secondary);
+}
+
+.toolbar-button:not(.toolbar-has-glyph):not(.toolbar-has-dropdown):not(.menu-toolbar-item).hover,
+.toolbar-toggled-gray .toolbar-button.toolbar-state-on {
+    background-color: var(--t-hover);
+}
+
+.toolbar-button:enabled.hover:not(:active) .toolbar-glyph,
+.toolbar-button:enabled.hover:not(:active) .toolbar-dropdown-arrow {
+    background-color: var(--t-text);
+}
+
+.toolbar-button:enabled.hover:not(:active) .toolbar-text {
+    color: var(--t-text);
+}
+
+.toolbar-item.checkbox.hover {
+    color: var(--t-text);
+}
+
+.toolbar-button.toolbar-state-on .toolbar-glyph,
+.toolbar-button.toolbar-state-on:enabled.hover:not(:active) .toolbar-glyph {
+    background-color: var(--t-accent);
+}
+
+.toolbar-button.toolbar-state-on .toolbar-text,
+.toolbar-button.toolbar-state-on:enabled.hover:not(:active) .toolbar-text {
+    color: var(--t-accent);
+}
+
+/* the Network record button stays red, on or off */
+.toolbar-glyph.record-toolbar-item,
+.toolbar-button.toolbar-state-on .toolbar-glyph.record-toolbar-item {
+    background-color: #d80000;
+}
+
+.toolbar-divider {
+    background-color: var(--t-divider);
+}
+
+.toolbar-shadow.floating {
+    background-color: var(--t-surface);
+    border-color: var(--t-divider);
+}
+
+.shadow-split-widget button.sidebar-show-hide-button {
+    background-color: var(--t-text-secondary);
+}
+
+.shadow-split-widget button.sidebar-show-hide-button:hover {
+    background-color: var(--t-text);
+}
+
+/* ---- 5. filter fields and chips (Elements styles filter, Network) ------- */
+
+.styles-sidebar-pane-filter-box {
+    align-self: center;
+    height: 20px;
+    margin: 1px 3px 1px 4px;
+    border-radius: 10px;
+    background-color: var(--t-surface-tinted);
+}
+
+.styles-sidebar-pane-filter-box > input {
+    background-color: transparent;
+    color: var(--t-text);
+    margin-left: 8px;
+}
+
+.styles-sidebar-pane-filter-box > input:focus {
+    box-shadow: inset 0 0 0 2px var(--t-accent);
+}
+
+.filter-bar {
+    background-color: var(--t-surface-toolbar);
+    border-bottom-color: var(--t-divider);
+    padding: 3px 0;
+}
+
+.filter-text-filter {
+    height: 20px;
+    margin-top: 2px;
+    margin-bottom: 2px;
+}
+
+.filter-input-field {
+    border: none;
+    border-radius: 10px;
+    background-color: var(--t-surface-tinted);
+    color: var(--t-text);
+    padding: 1px 8px 0;
+    margin: 0 0 0 3px;
+}
+
+.filter-bar .filter-input-field:focus {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--t-accent);
+}
+
+.filter-text-invalid {
+    background-color: var(--t-error-surface);
+}
+
+.filter-bitset-filter li {
+    border: 1px solid var(--t-outline-soft);
+    border-radius: 8px;
+    padding: 2px 6px;
+    color: var(--t-text);
+    text-shadow: none;
+}
+
+.filter-bitset-filter li:hover,
+.filter-bitset-filter li.selected,
+.filter-bitset-filter li:active {
+    color: var(--t-text);
+    text-shadow: none;
+}
+
+.filter-bitset-filter li:hover,
+.filter-bitset-filter li:active {
+    background-color: var(--t-hover);
+}
+
+.filter-bitset-filter li.selected {
+    background-color: var(--t-selected);
+    border-color: transparent;
+}
+
+.filter-bitset-filter-divider {
+    background-color: var(--t-divider);
+}
+
+/* ---- 6. trees ----------------------------------------------------------- */
+
+/* the DOM tree: rows of 17px (the front-end has 15), the selected row a
+   bar with a margin on both sides that keeps the syntax colours */
+.elements-disclosure li {
+    margin-top: 0;
+    padding-top: 1px;
+    min-height: 17px;
+    line-height: 16px;
+}
+
+.elements-disclosure li.parent::before,
+.elements-disclosure li.parent.expanded::before {
+    background-color: var(--t-text-secondary);
+}
+
+.elements-disclosure li .selection,
+.tree-outline li .selection {
+    left: 3px;
+    right: 3px;
+    border-radius: 5px;
+}
+
+.elements-disclosure li.hovered:not(.selected) .selection,
+.tree-outline li.hovered:not(.selected) .selection {
+    display: block;
+    left: 3px;
+    right: 3px;
+    background-color: var(--t-hover);
+    border-radius: 5px;
+}
+
+.elements-disclosure li.selected .selection,
+.tree-outline li.selected .selection,
+.elements-disclosure ol:focus li.selected .selection,
+ol.tree-outline:focus li.selected .selection {
+    display: block;
+    left: 3px;
+    right: 3px;
+    background-color: var(--t-selected);
+    border-radius: 5px;
+}
+
+/* selected rows do not turn white, in or out of focus */
+.elements-disclosure ol:focus li.selected,
+ol.tree-outline:focus li.selected {
+    color: var(--t-text);
+}
+
+.elements-disclosure ol:focus li.parent.selected::before,
+ol.tree-outline:focus li.parent.selected::before {
+    background-color: #ffffff;
+}
+
+/* other trees (object properties): rows of 16px */
+.tree-outline li {
+    min-height: 16px;
+}
+
+.tree-outline li.parent::before,
+.tree-outline li.parent.expanded::before {
+    background-color: var(--t-text-secondary);
+}
+
+/* the Sources navigator: rows of 22px with a margin at the right */
+.navigator-tabbed-pane .tree-outline {
+    padding: 4px 0 4px 4px;
+}
+
+.navigator-tabbed-pane .tree-outline li {
+    min-height: 22px;
+    margin-right: 4px;
+    padding: 0 4px 0 6px;
+}
+
+.navigator-tabbed-pane .tree-outline li .selection,
+.navigator-tabbed-pane .tree-outline li.hovered:not(.selected) .selection,
+.navigator-tabbed-pane .tree-outline li.selected .selection {
+    left: 3px;
+    right: 3px;
+}
+
+/* the section titles of a sidebar (Sources: Watch, Call Stack, ...) */
+.sidebar {
+    background-color: var(--t-surface);
+}
+
+.sidebar-pane-title {
+    height: 24px;
+    line-height: 24px;
+    background-color: var(--t-surface-tinted);
+    border-top: none;
+    border-bottom: none;
+    color: var(--t-text);
+}
+
+.sidebar-pane-title.expanded,
+.sidebar-pane-title:last-child {
+    border-bottom: 1px solid var(--t-divider);
+}
+
+.sidebar-pane-title::before {
+    background-color: var(--t-text-secondary);
+}
+
+.sidebar-pane > .toolbar {
+    border-bottom: 1px solid var(--t-divider);
+}
+
+.sidebar-tree-section {
+    color: var(--t-text-secondary);
+    text-shadow: none;
+}
+
+/* ---- 7. syntax and object values ---------------------------------------- */
+
+.webkit-html-tag,
+.webkit-html-attribute,
+.webkit-html-tag-name,
+.webkit-html-close-tag-name {
+    color: var(--t-tag);
+}
+
+.webkit-html-attribute-name {
+    color: var(--t-attribute);
+}
+
+.webkit-html-attribute-value {
+    color: var(--t-attribute-value);
+}
+
+.webkit-html-comment,
+.cm-xml-comment,
+.cm-css-comment,
+.cm-js-comment {
+    color: var(--t-comment);
+}
+
+.webkit-html-doctype,
+.cm-xml-meta {
+    color: var(--t-subtle);
+}
+
+.webkit-html-external-link,
+.webkit-html-resource-link {
+    color: var(--t-link);
+}
+
+.webkit-html-pseudo-element {
+    color: var(--t-pseudo-element);
+}
+
+.webkit-html-text-node {
+    color: var(--t-text);
+}
+
+.cm-xml-tag {
+    color: var(--t-tag);
+}
+
+.cm-xml-attribute {
+    color: var(--t-attribute);
+}
+
+.cm-xml-string,
+.cm-js-string,
+.cm-js-string-2,
+.cm-css-string,
+.cm-css-string-2,
+.cm-css-link {
+    color: var(--t-string);
+}
+
+.cm-js-keyword,
+.cm-css-keyword {
+    color: var(--t-keyword);
+}
+
+.cm-js-atom,
+.cm-css-atom {
+    color: var(--t-atom);
+}
+
+.cm-js-number,
+.cm-css-number {
+    color: var(--t-number);
+}
+
+.cm-js-def,
+.cm-css-def,
+.cm-css-meta {
+    color: var(--t-definition);
+}
+
+.cm-js-variable,
+.cm-css-variable,
+.cm-js-variable-2,
+.cm-css-variable-2 {
+    color: var(--t-text);
+}
+
+/* CSS property names keep the token colour of the current DevTools */
+.cm-css-property,
+.webkit-css-property {
+    color: var(--t-property);
+}
+
+.object-properties-section {
+    color: var(--t-text) !important;
+}
+
+.object-value-number,
+.object-value-boolean {
+    color: var(--t-number);
+}
+
+.object-value-string,
+.object-value-regexp,
+.object-value-symbol {
+    color: var(--t-string);
+}
+
+.object-value-node,
+.object-value-preview-node,
+.section .object-value-node {
+    color: var(--t-tag);
+}
+
+.object-value-null,
+.object-value-undefined {
+    color: var(--t-subtle);
+}
+
+.object-value-function::before {
+    color: var(--t-keyword);
+}
+
+.object-value-node:hover {
+    background-color: var(--t-hover);
+}
+
+.console-object-preview .name {
+    color: var(--t-text);
+}
+
+/* ---- 8. Elements sidebar ------------------------------------------------ */
+
+.sidebar-pane .info {
+    color: var(--t-text-tertiary);
+}
+
+.styles-section {
+    border-bottom-color: var(--t-divider);
+}
+
+.styles-section.read-only {
+    background-color: var(--t-surface);
+}
+
+.styles-section .selector {
+    color: var(--t-text-tertiary);
+}
+
+.styles-section .simple-selector.selector-matches {
+    color: var(--t-text);
+}
+
+.styles-section-subtitle,
+.styles-section-title .media .subtitle {
+    color: var(--t-text-secondary);
+}
+
+/* the source link of a rule (page.html:12): ordinary text, underlined */
+.styles-section-subtitle a,
+.styles-section .webkit-html-resource-link,
+.styles-section .webkit-html-external-link {
+    color: var(--t-text);
+    text-decoration: underline;
+}
+
+.styles-section-title .media-list {
+    color: var(--t-text-tertiary);
+}
+
+.styles-section-title .media-list.media-matches .media.editable-media {
+    color: var(--t-text);
+}
+
+.sidebar-pane-section-toolbar.toolbar {
+    background-color: var(--t-surface);
+}
+
+.styles-section.matched-styles .style-properties li.parent .expand-element {
+    background-color: var(--t-text-secondary);
+}
+
+/* "Inherited from body" between two rules */
+.sidebar-separator {
+    background-color: var(--t-surface-neutral);
+    border-top-color: var(--t-divider);
+    border-bottom-color: var(--t-divider);
+    color: var(--t-text-secondary);
+}
+
+.sidebar-separator > span.monospace {
+    background-color: var(--t-surface);
+    border-color: var(--t-outline-soft);
+    border-radius: 4px;
+}
+
+.styles-filter-engaged,
+.styles-section .style-properties li.filter-match,
+.styles-section .simple-selector.filter-match {
+    background-color: var(--t-highlight);
+}
+
+.styles-section .style-properties li.overloaded.filter-match {
+    background-color: var(--t-highlight);
+    opacity: 0.7;
+}
+
+.sidebar-pane.composite .metrics {
+    border-top-color: var(--t-divider);
+}
+
+/* the breadcrumb bar: 23px (the front-end has 19) */
+#elements-crumbs {
+    flex: 0 0 24px;
+    height: 24px;
+    background-color: var(--t-surface);
+    border-top: 1px solid var(--t-divider);
+}
+
+.crumbs {
+    font-size: 12px;
+    line-height: 23px;
+}
+
+.crumbs .crumb {
+    height: 23px;
+    line-height: 23px;
+    padding: 0 7px;
+}
+
+.crumbs .node-label-name {
+    color: var(--t-tag);
+}
+
+.crumbs .crumb:hover {
+    background-color: var(--t-hover);
+}
+
+.crumbs .crumb.selected,
+.crumbs .crumb.selected:hover {
+    background-color: var(--t-selected);
+    color: var(--t-text);
+    text-shadow: none;
+}
+
+.crumbs .crumb.selected .node-label-name {
+    color: var(--t-tag);
+}
+
+/* the panels of a split view are divided by a hairline */
+.shadow-split-widget.vbox > .shadow-split-widget-sidebar:not(.maximized) {
+    border-top-color: var(--t-divider);
+}
+
+.shadow-split-widget.vbox.shadow-split-widget-first-is-sidebar > .shadow-split-widget-sidebar:not(.maximized) {
+    border-bottom-color: var(--t-divider);
+}
+
+.shadow-split-widget.hbox > .shadow-split-widget-sidebar:not(.maximized) {
+    border-left-color: var(--t-divider);
+}
+
+.shadow-split-widget.hbox.shadow-split-widget-first-is-sidebar > .shadow-split-widget-sidebar:not(.maximized) {
+    border-right-color: var(--t-divider);
+}
+
+/* ---- 9. console --------------------------------------------------------- */
+
+.console-view-wrapper {
+    background-color: var(--t-surface);
+}
+
+/* every message is a block with a margin on all sides; a warning or an
+   error is a rounded, tinted block, the rest have no fill and no hairline */
+.console-message-wrapper {
+    margin: 2px 4px;
+    border: none;
+    border-radius: 5px;
+}
+
+.console-error-level,
+.console-warning-level {
+    background-color: transparent;
+}
+
+.console-message-wrapper.console-error-level,
+.console-message-wrapper.console-warning-level {
+    margin-top: 2px;
+    border: none;
+}
+
+.console-message-wrapper.console-error-level {
+    background-color: var(--t-error-surface);
+}
+
+.console-message-wrapper.console-warning-level {
+    background-color: var(--t-warning-surface);
+}
+
+.console-message.console-warning-level {
+    background-color: transparent;
+}
+
+/* the text in them stays ordinary text; only the icon at the left tells the
+   level (dark scheme: a warning is yellow) */
+.console-error-level .console-message-text,
+.console-error-level .console-view-object-properties-section {
+    color: var(--t-text) !important;
+}
+
+.console-warning-level .console-message-text,
+.console-debug-level .console-message-text {
+    color: var(--t-text);
+}
+
+.console-warning-level .console-message-text {
+    color: var(--t-warning-text);
+}
+
+.console-info,
+.console-timestamp {
+    color: var(--t-text-tertiary);
+    font-style: normal;
+}
+
+/* source links are accent-coloured and underlined */
+#console-messages .link,
+#console-messages a,
+#console-messages .webkit-html-resource-link,
+#console-messages .webkit-html-external-link {
+    color: var(--t-link);
+    text-decoration: underline;
+}
+
+#console-messages .link:hover,
+#console-messages a:hover {
+    color: var(--t-accent-bright);
+}
+
+.bubble-repeat-count,
+.console-debug-level .bubble-repeat-count {
+    background-color: var(--t-accent);
+}
+
+.console-warning-level .bubble-repeat-count {
+    background-color: var(--t-warning);
+}
+
+.console-error-level .bubble-repeat-count {
+    background-color: var(--t-error);
+}
+
+/* ---- 10. grids (Network, ...) -------------------------------------------- */
+
+.data-grid {
+    border-color: var(--t-divider);
+    color: var(--t-text);
+}
+
+.data-grid.network-log-grid {
+    font-size: 12px;
+    line-height: 14.4px;
+}
+
+.data-grid td,
+.data-grid th {
+    border-left-color: var(--t-divider);
+}
+
+.data-grid td {
+    height: 20px;
+    border-bottom-color: transparent;
+}
+
+.data-grid th {
+    background-color: var(--t-surface-2);
+    border-bottom-color: var(--t-divider);
+    color: var(--t-text);
+}
+
+.data-grid th:hover {
+    background-color: var(--t-hover);
+}
+
+.data-grid tr.selected,
+.data-grid:focus tr.selected {
+    background-color: var(--t-selected);
+    color: var(--t-text);
+}
+
+.data-grid:focus tr.selected a,
+.data-grid:focus tr.selected .webkit-html-resource-link {
+    color: var(--t-link);
+}
+
+.data-grid:focus tr.parent.selected td.disclosure::before,
+.data-grid:focus tr.expanded.selected td.disclosure::before {
+    background-color: var(--t-text);
+}
+
+/* no zebra stripes in the Network grid, the way the current DevTools shows it;
+   a page navigation keeps its row */
+.network-log-grid .odd,
+.network-log-grid tr:nth-child(odd) {
+    background-color: transparent;
+}
+
+.network-log-grid .network-navigation-row,
+.network-log-grid .network-navigation-row.odd {
+    background-color: var(--t-selected);
+}
+
+/* ---- 11. the source editor (Sources) ------------------------------------ */
+
+.CodeMirror {
+    color: var(--t-text);
+}
+
+.CodeMirror .CodeMirror-gutters {
+    border-right-color: var(--t-divider);
+    background-color: var(--t-surface);
+}
+
+.CodeMirror .CodeMirror-linenumber {
+    color: var(--t-text-tertiary);
+}
+
+.cm-line-without-source-mapping {
+    background-color: var(--t-hover);
+}
+
+.cm-whitespace::before,
+.cm-tab:before {
+    color: var(--t-outline-soft);
+    border-bottom-color: var(--t-outline-soft);
+}
+
+.cm-execution-line {
+    background-color: var(--t-selected);
+    outline-color: var(--t-accent);
+}
+
+.cm-execution-line-tail {
+    background-color: var(--t-selected);
+}
+
+.cm-execution-line .CodeMirror-linenumber {
+    border-right-color: var(--t-accent);
+}
+
+.CodeMirror-matchingbracket {
+    border-bottom-color: var(--t-text);
+    color: var(--t-text) !important;
+}
+
+.CodeMirror-nonmatchingbracket {
+    color: var(--t-error) !important;
+}

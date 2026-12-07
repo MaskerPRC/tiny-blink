@@ -256,7 +256,312 @@ bool ShowPanel(View* fe, const char* name) {
                     .c_str()) == "true";
 }
 
+/* The DevTools window's title is "Developer Tools" until the front-end reports
+ * the page it shows, and "Developer Tools - <url>" from then on */
+bool IsDevToolsWindowTitle(const wchar_t* title) {
+  return wcsncmp(title, L"Developer Tools", 15) == 0;
+}
+
+struct DevToolsWindowFinder {
+  HWND found;
+};
+
+/* this process's own DevTools window (another tiny-blink process may have one
+ * open on the same desktop) */
+HWND FindDevToolsWindow() {
+  DevToolsWindowFinder finder;
+  finder.found = nullptr;
+  EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM param) -> BOOL {
+    wchar_t klass[64] = {};
+    GetClassNameW(hwnd, klass, 64);
+    if (wcscmp(klass, L"tiny_web_window") == 0 && GetWindowTextLengthW(hwnd) > 0) {
+      wchar_t title[128] = {};
+      GetWindowTextW(hwnd, title, 128);
+      if (IsDevToolsWindowTitle(title))
+        reinterpret_cast<DevToolsWindowFinder*>(param)->found = hwnd;
+    }
+    return TRUE;
+  }, reinterpret_cast<LPARAM>(&finder));
+  return finder.found;
+}
+
+std::wstring WindowTitle(HWND hwnd) {
+  wchar_t title[256] = {};
+  if (hwnd) GetWindowTextW(hwnd, title, 256);
+  return title;
+}
+
+/* F12 pressed in a view: down, then up */
+void PressF12(TinyWebView* view) {
+  const unsigned key_down = 1, key_up = (1u << 30) | (1u << 31);
+  tinyWebViewKeyRawEvent(view, TINY_KEY_DOWN, 0x7B, key_down, 0);
+  tinyWebViewKeyRawEvent(view, TINY_KEY_UP, 0x7B, key_up, 0);
+}
+
+RECT MakeRect(long left, long top, long right, long bottom) {
+  RECT r = {left, top, right, bottom};
+  return r;
+}
+
+/* a window's client area in screen coordinates (a zero rect: no window) */
+RECT ClientAreaOnScreen(HWND hwnd) {
+  RECT c = {0, 0, 0, 0};
+  POINT at = {0, 0};
+  if (hwnd) {
+    GetClientRect(hwnd, &c);
+    ClientToScreen(hwnd, &at);
+  }
+  return MakeRect(at.x, at.y, at.x + c.right, at.y + c.bottom);
+}
+
+/* a window's rect, frame included (a zero rect: no window) */
+RECT OuterRectOnScreen(HWND hwnd) {
+  RECT r = {0, 0, 0, 0};
+  if (hwnd) GetWindowRect(hwnd, &r);
+  return r;
+}
+
+/* the message a minimise and a restore each come with - a WM_WINDOWPOSCHANGED
+ * that says "moved" (measured) - without the window going anywhere: one pixel
+ * to the right and back */
+void Nudge(HWND hwnd) {
+  const RECT r = OuterRectOnScreen(hwnd);
+  const UINT flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+  SetWindowPos(hwnd, nullptr, r.left + 1, r.top, 0, 0, flags);
+  SetWindowPos(hwnd, nullptr, r.left, r.top, 0, 0, flags);
+}
+
+bool Overlaps(const RECT& a, const RECT& b) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+/* A page in a window of its own (a tiny_web_window, as an installer's page
+ * is), flush with the right edge of the primary monitor's work area: the
+ * monitor has room for DevTools to the left of it and none to its right. The
+ * harness never shows windows; a window still has the place it would be shown
+ * at. Sizes are device px. skipped: the monitor is too small for any of this
+ * to show; page is null then. */
+struct PageInWindow {
+  View v;                /* a wrapper: the window owns the view */
+  TinyWebWindow* page;
+  HWND hwnd;
+  RECT work;
+  int outer_w, outer_h;  /* the window, frame included */
+  double scale;
+  bool skipped;
+
+  PageInWindow()
+      : v(0, 0, 1.0, nullptr, false), page(nullptr), hwnd(nullptr), outer_w(0),
+        outer_h(0), scale(1.0), skipped(false) {
+    memset(&work, 0, sizeof(work));
+    POINT origin = {0, 0};
+    MONITORINFO info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info))
+      work = info.rcWork;
+    const int work_w = work.right - work.left;
+    if (work_w < 1300) {
+      fprintf(stderr, "  [window] skipped: the primary monitor's work area is %d px wide\n",
+              work_w);
+      skipped = true;
+      return;
+    }
+    TinyWebWindowConfig wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.struct_size = sizeof(TinyWebWindowConfig);
+    wc.x = work.right - 200 - 100;
+    wc.y = work.top + 40;
+    wc.width = 200;
+    wc.height = 150;
+    wc.utf8_title = "e2e page";
+    /* a window shows a page through a delegate of its own: the view's */
+    wc.delegate = &v.dg;
+    page = tinyWebWindowCreate(&wc);
+    if (!page) {
+      Fail(__FILE__, __LINE__, "the page's window is created");
+      skipped = true;
+      return;
+    }
+    hwnd = static_cast<HWND>(tinyWebWindowGetHandle(page));
+    v.view = tinyWebWindowGetWebView(page);
+    scale = tinyWebViewGetDeviceScaleFactor(v.view);  /* both windows' scale */
+    RECT outer = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &outer);
+    outer_w = outer.right - outer.left;
+    outer_h = outer.bottom - outer.top;
+    /* DevTools is never made narrower than 760 CSS px of layout at its zoom
+     * and opens at 125% at the most unless the user chose more: 950 px of it,
+     * the gap and a margin have to fit to the left of a 200 px page at the
+     * right edge */
+    const int gap = static_cast<int>(16 * scale + 0.5);
+    if (work_w < 200 + 100 + gap + static_cast<int>(950 * scale) + 100) {
+      fprintf(stderr, "  [window] skipped: %d px of work area is too little at scale %g\n",
+              work_w, scale);
+      skipped = true;
+      Destroy();
+      return;
+    }
+    /* flush with the right edge of the work area: nothing fits to its right */
+    MoveTo(work.right - outer_w);
+  }
+  ~PageInWindow() { Destroy(); }
+  void Destroy() {
+    if (!page) return;
+    v.view = nullptr;
+    tinyWebWindowDestroy(page);
+    page = nullptr;
+    hwnd = nullptr;
+  }
+  /* the window to x, at the height it was made at */
+  void MoveTo(int x) { tinyWebWindowMove(page, x, work.top + 40, outer_w, outer_h); }
+  RECT Rect() const {
+    RECT r = {0, 0, 0, 0};
+    if (hwnd) GetWindowRect(hwnd, &r);
+    return r;
+  }
+};
+
 }  // namespace
+
+/* Where the DevTools window goes. With a page in a window of its own it opens
+ * beside the page - to the right when the monitor has room, else to its left,
+ * as wide as fits - never on top of it; it is centred when there is no room
+ * beside the page and for a page that has no window. It follows the page's
+ * window from then on, as long as the user has not moved it (the user's part
+ * is devtools_window_moved).
+ *
+ * This is the first DevTools window of the process on purpose: where the user
+ * last closed it comes first, and nothing has been closed yet. */
+E2E_TEST(devtools_window_beside) {
+  PageInWindow p;
+  if (p.skipped) return;
+  Load(&p.v, "<!DOCTYPE html><html><body><p>page in a window</p></body></html>",
+       "http://e2e.local/win.html");
+  View fe(0, 0, 1.0, nullptr, false);
+  CHECK_EQ(tinyWebViewOpenDevTools(p.v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(p.v.view);
+  }
+  CHECK(fe.view != nullptr, "opening DevTools creates the front-end view");
+  if (!fe.view) return;
+  HWND hwnd = FindDevToolsWindow();
+  CHECK(hwnd != nullptr, "the DevTools window exists");
+  const RECT page_rect = p.Rect();
+  /* DevTools' client area, in screen coordinates */
+  const RECT dt = ClientAreaOnScreen(hwnd);
+  const double zoom = tinyWebViewGetDeviceScaleFactor(fe.view) / p.scale;
+  const int gap = static_cast<int>(16 * p.scale + 0.5);
+  const int room_left = page_rect.left - p.work.left - gap;
+  const int want = static_cast<int>(1200 * zoom * p.scale + 0.5);
+  /* the window around the client area: its frame has to fit as well */
+  RECT frame = {0, 0, 0, 0};
+  GetWindowRect(hwnd, &frame);
+  const int frame_w = static_cast<int>((frame.right - frame.left) - (dt.right - dt.left));
+  const int fits = room_left - frame_w;
+  const int expect_w = want < fits ? want : fits;
+  fprintf(stderr, "  [beside] page %ld,%ld %ldx%ld devtools %ld,%ld %ldx%ld zoom %g\n",
+          page_rect.left, page_rect.top, page_rect.right - page_rect.left,
+          page_rect.bottom - page_rect.top, dt.left, dt.top, dt.right - dt.left,
+          dt.bottom - dt.top, zoom);
+  CHECK(dt.left >= p.work.left - 1 && dt.right < page_rect.left,
+        "DevTools is to the left of the page, not on top of it");
+  CHECK(frame.left >= p.work.left - 1 && frame.right <= page_rect.left - gap &&
+            frame.top >= p.work.top - 1 && frame.bottom <= p.work.bottom,
+        "the whole window, frame included, is on the page's side of the gap and inside the work area");
+  CHECK(abs(static_cast<int>((dt.right - dt.left) - expect_w)) <= static_cast<int>(p.scale * 2),
+        "as wide as the front-end needs at its zoom, or as wide as fits");
+  CHECK(abs(static_cast<int>((dt.bottom - dt.top) - 800 * zoom * p.scale)) <=
+            static_cast<int>(p.scale * 2),
+        "800 CSS px high at its zoom");
+  const HMONITOR dt_monitor = MonitorFromRect(&dt, MONITOR_DEFAULTTONULL);
+  const HMONITOR page_monitor = MonitorFromRect(&page_rect, MONITOR_DEFAULTTONULL);
+  CHECK(dt_monitor != nullptr && dt_monitor == page_monitor, "DevTools opens on the page's monitor");
+  /* the front-end reports the page once it is up: until then the bare name */
+  CHECK(WaitJs(&fe, "typeof WebInspector!=='undefined'&&!!WebInspector.targetManager&&"
+                    "!!WebInspector.targetManager.mainTarget()",
+               25000),
+        "the front-end loads and connects to the page");
+  bool named = false;
+  for (int i = 0; i < 60 && !named; ++i) {
+    named = WindowTitle(hwnd).rfind(L"Developer Tools - http://e2e.local/win.html", 0) == 0;
+    if (!named) Pump(50);
+  }
+  CHECK(named, "the window is named after the page it shows");
+
+  /* ---- it follows the page's window, the way a docked panel does: an
+   * installer opens as a splash that covers the screen and shrinks afterwards,
+   * which may be after DevTools has opened ---- */
+  p.MoveTo(p.work.left);
+  Pump(100);
+  {
+    const RECT page = p.Rect();
+    const RECT c = ClientAreaOnScreen(hwnd);
+    fprintf(stderr, "  [follow] page %ld,%ld devtools %ld,%ld %ldx%ld\n", page.left, page.top,
+            c.left, c.top, c.right - c.left, c.bottom - c.top);
+    /* right next to the page: where it was before is the monitor's width
+     * away, and is "to the right of" the page just the same */
+    CHECK(!Overlaps(c, page) && c.left >= page.right &&
+              c.left - page.right <= gap + static_cast<int>(40 * p.scale) &&
+              c.right <= p.work.right,
+          "the page's window moved to the left edge: DevTools follows, now on its right");
+    CHECK(abs(static_cast<int>((c.right - c.left) - want)) <= static_cast<int>(p.scale * 2),
+          "and has its full width back, the monitor having room there");
+  }
+  /* ---- level with the top of the page, but never past the bottom of the work
+   * area - frame included: where the window would otherwise end is the
+   * taskbar ---- */
+  CHECK_EQ(tinyWebWindowMove(p.page, p.work.left, p.work.bottom - 300, p.outer_w, p.outer_h),
+           TINY_OK);
+  Pump(100);
+  {
+    RECT outer = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &outer);
+    fprintf(stderr, "  [follow] page near the bottom: devtools %ld,%ld %ldx%ld, work bottom %ld\n",
+            outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top,
+            p.work.bottom);
+    CHECK(outer.top >= p.work.top - 1 && outer.bottom <= p.work.bottom + 1,
+          "a page near the bottom of the work area: lifted just enough to stay inside it");
+    CHECK(outer.left >= p.work.left - 1 && outer.right <= p.work.right,
+          "and still beside the page, not moved away from under it");
+  }
+  p.MoveTo(p.work.left);  /* back up at the height the rest starts from */
+  Pump(50);
+  /* Closed without the user ever moving it: where it followed to is not a
+   * place to remember. The next window is worked out from where the page is
+   * by then - which is not where this one is now. */
+  PressF12(p.v.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(p.v.view) == nullptr, "F12 closes the DevTools window");
+  fe.view = nullptr;
+  p.MoveTo(p.work.right - p.outer_w);
+  CHECK_EQ(tinyWebViewOpenDevTools(p.v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(p.v.view);
+  }
+  CHECK(fe.view != nullptr, "the DevTools window opens again");
+  if (!fe.view) return;
+  hwnd = FindDevToolsWindow();
+  CHECK(hwnd != nullptr, "the DevTools window exists again");
+  Pump(100);
+  {
+    const RECT page = p.Rect();
+    const RECT c = ClientAreaOnScreen(hwnd);
+    fprintf(stderr, "  [follow] reopened: page %ld,%ld devtools %ld,%ld\n", page.left, page.top,
+            c.left, c.top);
+    /* right next to the page: where it followed to would be the monitor's
+     * width away */
+    CHECK(!Overlaps(c, page) && c.right < page.left &&
+              page.left - c.right <= gap + static_cast<int>(40 * p.scale),
+          "back beside the page, on its left again: the place it followed to was not remembered");
+  }
+  PressF12(p.v.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(p.v.view) == nullptr, "F12 closes the DevTools window");
+  fe.view = nullptr;
+}
 
 E2E_TEST(devtools_window) {
   View v(900, 600, 1.0, nullptr);
@@ -266,6 +571,12 @@ E2E_TEST(devtools_window) {
       "<script>function f(){\n var b=1;\n window.__after=b;\n return 7;}\n"
       "console.log('page says hi');</script></body></html>",
       "http://e2e.local/app.html");
+  /* F12 is no more than F12 for a page whose DevTools the embedder has never
+   * opened: whether a page has DevTools is the embedder's decision */
+  PressF12(v.view);
+  Pump(200);
+  CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr && FindDevToolsWindow() == nullptr,
+        "F12 does not open DevTools for a page it was never opened for");
   CHECK_EQ(tinyWebViewOpenDevTools(v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
   /* a View wrapper around the front-end page (owned by the page view) */
   View fe(0, 0, 1.0, nullptr, false);
@@ -291,53 +602,41 @@ E2E_TEST(devtools_window) {
   CHECK(JsBool(&fe, "WebInspector.Main._instanceForTest._mainConnection instanceof WebInspector.MainConnection"),
         "front-end uses the in-process MainConnection");
 
-  /* The DevTools window is laid out in CSS pixels - 1200x800, or 85% of a
-   * smaller screen - so it is not a two-thirds-size stamp on a HiDPI display,
-   * and it zooms like Chrome's DevTools: Ctrl + / - / 0. */
+  /* The DevTools window is laid out in CSS px: 1200x800 - what the front-end
+   * lays itself out in - at the zoom it opens with, here the default 125%
+   * (1500x1000 CSS px), or less on a small screen; it zooms like Chrome's
+   * DevTools with Ctrl + / - / 0, and it is named after the page. */
   {
-    /* this process's own DevTools window (another tiny-blink process may have
-     * one open on the same desktop) */
-    struct Finder {
-      HWND found;
-    } finder;
-    finder.found = nullptr;
-    EnumThreadWindows(GetCurrentThreadId(),
-                      [](HWND hwnd, LPARAM param) -> BOOL {
-                        wchar_t klass[64] = {};
-                        GetClassNameW(hwnd, klass, 64);
-                        if (wcscmp(klass, L"tiny_web_window") == 0 &&
-                            GetWindowTextLengthW(hwnd) > 0) {
-                          wchar_t title[64] = {};
-                          GetWindowTextW(hwnd, title, 64);
-                          if (wcscmp(title, L"tiny-blink devtools") == 0)
-                            reinterpret_cast<Finder*>(param)->found = hwnd;
-                        }
-                        return TRUE;
-                      },
-                      reinterpret_cast<LPARAM>(&finder));
-    CHECK(finder.found != nullptr, "the DevTools window exists");
+    HWND hwnd = FindDevToolsWindow();
+    CHECK(hwnd != nullptr, "the DevTools window exists");
     RECT client = {0, 0, 0, 0};
-    if (finder.found) GetClientRect(finder.found, &client);
+    if (hwnd) GetClientRect(hwnd, &client);
     const int cw = static_cast<int>(client.right), ch = static_cast<int>(client.bottom);
-    CHECK(cw <= 1200 && cw >= 600 && ch <= 800 && ch >= 400,
-          "DevTools window is 1200x800 CSS px (scaled), or less on a small screen");
+    fprintf(stderr, "  [window] client %dx%d\n", cw, ch);
+    CHECK(cw <= 1500 && cw >= 600 && ch <= 1000 && ch >= 400,
+          "DevTools window is 1200x800 CSS px at 125% (scaled), or less on a small screen");
+    CHECK(WindowTitle(hwnd).rfind(L"Developer Tools - http://e2e.local/app.html", 0) == 0,
+          "the window is named after the page it shows");
     CHECK(JsBool(&fe, "!!window.__tinyZoomKeys"), "zoom keys are installed in the front-end");
-    const double base = tinyWebViewGetDeviceScaleFactor(fe.view);
-    const double before = base;
+    CHECK(JsBool(&fe, "typeof window.__feTheme === 'undefined'"),
+          "the build's own front-end folder carries no tiny_theme.js: nothing runs on top of it");
+    /* Ctrl + '+' twice from 125%: 150%, 175%; Ctrl + '-': back one; Ctrl + 0:
+     * 100%, which is the scale everything else here is measured in */
     const unsigned key_down = 1, key_up = (1u << 30) | (1u << 31);
-    /* Ctrl + '+' twice: 1 -> 1.1 -> 1.25; Ctrl + '-': back one; Ctrl + 0: reset */
+    const double opened = tinyWebViewGetDeviceScaleFactor(fe.view);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBB, key_down, TINY_MOD_CTRL);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBB, key_up, TINY_MOD_CTRL);
-    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before * 1.1, 1e-6);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), opened * 1.2, 1e-6);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBB, key_down, TINY_MOD_CTRL);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBB, key_up, TINY_MOD_CTRL);
-    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before * 1.25, 1e-6);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), opened * 1.4, 1e-6);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBD, key_down, TINY_MOD_CTRL);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBD, key_up, TINY_MOD_CTRL);
-    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before * 1.1, 1e-6);
+    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), opened * 1.2, 1e-6);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, '0', key_down, TINY_MOD_CTRL);
     tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, '0', key_up, TINY_MOD_CTRL);
-    CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), before, 1e-6);
+    const double base = tinyWebViewGetDeviceScaleFactor(fe.view);
+    CHECK_NEAR(opened, base * 1.25, 1e-6);  /* opened at 125%: steps go 125 -> 150 -> 175 */
   }
 
   /* Elements */
@@ -370,6 +669,51 @@ E2E_TEST(devtools_window) {
                     "return !!tn&&tn.nodeType()===3&&tn.nodeValue()==='E2E page';})()",
                     8000),
         "expanding <head> and <title> pulls the title text");
+
+  /* A front-end tooltip (ui/tooltip.css: -webkit-filter: drop-shadow)
+   * paints. Blink's FilterPainter asks the platform for
+   * compositorSupport()->createFilterOperations(); tiny has no compositor, and
+   * until patches/0044 the first painted filter was a null dereference inside
+   * WM_PAINT - a tooltip appearing over a tab of this window took the whole
+   * process down. Both probes sit on an opaque white host so that they and
+   * the shadow are measured against a known background. The real tooltip is
+   * overflow:hidden, and Blink 49 clips a filter's output to such a box, so
+   * the shadow itself is measured on a second, unclipped element. */
+  CHECK(JsBool(&fe, "(function(){"
+                    "var host=document.createElement('div');host.id='__tipHost';"
+                    "host.style.cssText='position:fixed;left:0;top:0;width:400px;height:340px;"
+                    "background:#fff;z-index:2147483647';"
+                    "document.body.appendChild(host);"
+                    "var root=WebInspector.createShadowRootWithCoreStyles(host,'ui/tooltip.css');"
+                    "var tip=document.createElement('div');tip.className='tooltip shown instant';"
+                    "tip.style.cssText='position:absolute;left:100px;top:100px;width:200px;height:60px;"
+                    "background:#f00';tip.textContent='tip';root.appendChild(tip);"
+                    "var plain=document.createElement('div');"
+                    "plain.style.cssText='position:absolute;left:100px;top:220px;width:200px;height:60px;"
+                    "background:#00f;-webkit-filter:drop-shadow(0 1px 2px rgba(0,0,0,0.6))';"
+                    "root.appendChild(plain);"
+                    "return getComputedStyle(tip).getPropertyValue('-webkit-filter')!=='none';})()"),
+        "front-end tooltip element carries its CSS filter");
+  Pump(300);
+  {
+    const double fe_scale = tinyWebViewGetDeviceScaleFactor(fe.view);
+    fe.width = 400;
+    fe.height = 340;
+    fe.scale = fe_scale;  /* device pixels: 400x340 of a 1200x800 CSS px view */
+    Paint(&fe);           /* the access violation was here */
+    const unsigned box = Pixel(&fe, 200, 130), below = Pixel(&fe, 200, 281), away = Pixel(&fe, 200, 300);
+    fprintf(stderr, "  [tip] scale %g box=%08x below=%08x away=%08x\n", fe_scale, box, below, away);
+    CHECK_EQ(box, 0xFFFF0000);
+    const unsigned r = (below >> 16) & 0xFF, g = (below >> 8) & 0xFF, b = below & 0xFF;
+    CHECK(r == g && g == b && r < 0xE0, "a filtered element's drop shadow is painted on the row under it");
+    CHECK_EQ(away, 0xFFFFFFFF);
+    fe.width = 0;
+    fe.height = 0;
+    fe.scale = 1.0;
+    fe.pixels.clear();
+  }
+  CHECK(JsBool(&fe, "(function(){document.getElementById('__tipHost').remove();return true;})()"),
+        "tooltip host removed");
 
   /* Console */
   CHECK(ShowPanel(&fe, "console"), "console panel opens");
@@ -494,6 +838,371 @@ E2E_TEST(devtools_window) {
   fe.view = nullptr;  /* the page view owns the front-end view */
 }
 
+/* Minimised windows. The DevTools window being minimised and restored is not
+ * the user moving it: it goes on following the page. While it is minimised
+ * the page's window may well move - it is not moved then (a minimised window
+ * is not where it will come back to), it goes beside the page as soon as it
+ * is back.
+ *
+ * The harness never shows windows, so "minimised" is made here, not done:
+ * the WS_MINIMIZE style bit is all IsIconic reads, and a nudge by a pixel and
+ * back delivers the WM_WINDOWPOSCHANGED that minimising and restoring deliver
+ * for real. (A first version asked the front-end view for its own DevTools
+ * window - which a front-end does not have, its page has - and so took every
+ * minimise for the user moving the window.) What a real minimise sends is
+ * checked on the real installer by hand, not here.
+ *
+ * Runs after devtools_window and before devtools_window_moved: like the first
+ * one, it needs no remembered place, and leaves none. */
+E2E_TEST(devtools_window_minimised) {
+  PageInWindow p;
+  if (p.skipped) return;
+  Load(&p.v, "<!DOCTYPE html><html><body><p>page in a window</p></body></html>",
+       "http://e2e.local/minimised.html");
+  View fe(0, 0, 1.0, nullptr, false);
+  CHECK_EQ(tinyWebViewOpenDevTools(p.v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(p.v.view);
+  }
+  CHECK(fe.view != nullptr, "opening DevTools creates the front-end view");
+  if (!fe.view) return;
+  HWND hwnd = FindDevToolsWindow();
+  CHECK(hwnd != nullptr, "the DevTools window exists");
+  const int gap = static_cast<int>(16 * p.scale + 0.5);
+  const int slack = gap + static_cast<int>(40 * p.scale);
+  const RECT before = OuterRectOnScreen(hwnd);
+
+  /* ---- minimised, and the page's window moves ---- */
+  SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE) | WS_MINIMIZE);
+  Nudge(hwnd);
+  CHECK(IsIconic(hwnd) != 0, "the DevTools window reads as minimised");
+  /* (Windows takes a window with that bit for minimised all right: the next
+   * SetWindowPos puts it at the icon place, -32000,-32000, icon size) */
+  const RECT iconic = OuterRectOnScreen(hwnd);
+  p.MoveTo(p.work.left);
+  Pump(100);
+  {
+    const RECT now = OuterRectOnScreen(hwnd);
+    fprintf(stderr, "  [minimised] page moved: devtools %ld,%ld (was %ld,%ld)\n", now.left,
+            now.top, iconic.left, iconic.top);
+    const bool same = now.left == iconic.left && now.top == iconic.top &&
+                      now.right == iconic.right && now.bottom == iconic.bottom;
+    CHECK(same, "the page's window moved while it is minimised: it is not moved");
+  }
+
+  /* ---- back from minimised: beside the page, where the page is by now.
+   * A restore is one WM_WINDOWPOSCHANGED that puts the window back where it
+   * was when it was minimised ---- */
+  SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE) & ~WS_MINIMIZE);
+  SetWindowPos(hwnd, nullptr, before.left, before.top, before.right - before.left,
+               before.bottom - before.top, SWP_NOZORDER | SWP_NOACTIVATE);
+  CHECK(IsIconic(hwnd) == 0, "the DevTools window reads as restored");
+  Pump(200);
+  {
+    const RECT c = ClientAreaOnScreen(hwnd);
+    const RECT page = p.Rect();
+    fprintf(stderr, "  [minimised] restored: page %ld,%ld devtools %ld,%ld\n", page.left,
+            page.top, c.left, c.top);
+    CHECK(!Overlaps(c, page) && c.left >= page.right && c.left - page.right <= slack,
+          "restored: it is beside the page, where the page's window is by now");
+  }
+
+  /* ---- and it goes on following: neither was a move of the user's ---- */
+  p.MoveTo(p.work.right - p.outer_w);
+  Pump(100);
+  {
+    const RECT c = ClientAreaOnScreen(hwnd);
+    const RECT page = p.Rect();
+    CHECK(!Overlaps(c, page) && c.right < page.left && page.left - c.right <= slack,
+          "it goes on following the page's window");
+  }
+
+  /* closed without the user ever moving it: nothing is remembered, which
+   * shows in the next window opening beside the page again */
+  PressF12(p.v.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(p.v.view) == nullptr, "F12 closes the DevTools window");
+  fe.view = nullptr;
+  p.MoveTo(p.work.left);
+  CHECK_EQ(tinyWebViewOpenDevTools(p.v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(p.v.view);
+  }
+  CHECK(fe.view != nullptr, "the DevTools window opens again");
+  hwnd = FindDevToolsWindow();
+  Pump(100);
+  {
+    const RECT c = ClientAreaOnScreen(hwnd);
+    const RECT page = p.Rect();
+    const bool beside = fe.view && hwnd && !Overlaps(c, page) && c.left >= page.right &&
+                        c.left - page.right <= slack;
+    CHECK(beside, "the next window opens beside the page again: nothing was remembered");
+  }
+  if (fe.view) {
+    PressF12(p.v.view);
+    Pump(400);
+    CHECK(tinyWebViewGetDevToolsView(p.v.view) == nullptr, "F12 closes the DevTools window");
+    fe.view = nullptr;
+  }
+}
+
+/* The DevTools window follows the page's window until the user moves it. Once
+ * they have, it stays where they put it - and comes back there when it is
+ * closed and opened again, which is also why it does not follow from then on.
+ *
+ * Runs after devtools_window on purpose: it leaves a place behind that the
+ * next DevTools window opens at (devtools_window_reopen goes from there). */
+E2E_TEST(devtools_window_moved) {
+  PageInWindow p;
+  if (p.skipped) return;
+  Load(&p.v, "<!DOCTYPE html><html><body><p>page in a window</p></body></html>",
+       "http://e2e.local/moved.html");
+  View fe(0, 0, 1.0, nullptr, false);
+  CHECK_EQ(tinyWebViewOpenDevTools(p.v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(p.v.view);
+  }
+  CHECK(fe.view != nullptr, "opening DevTools creates the front-end view");
+  if (!fe.view) return;
+  HWND hwnd = FindDevToolsWindow();
+  CHECK(hwnd != nullptr, "the DevTools window exists");
+  {
+    const RECT c = ClientAreaOnScreen(hwnd);
+    const RECT page = p.Rect();
+    CHECK(!Overlaps(c, page) && c.right < page.left,
+          "DevTools opens to the left of the page, not on top of it");
+  }
+  /* the page's window moves: DevTools follows (right next to it - its old
+   * place is also "to the right" of the page now) */
+  p.MoveTo(p.work.left);
+  Pump(100);
+  {
+    const RECT c = ClientAreaOnScreen(hwnd);
+    const RECT page = p.Rect();
+    const int gap = static_cast<int>(16 * p.scale + 0.5);
+    CHECK(!Overlaps(c, page) && c.left >= page.right &&
+              c.left - page.right <= gap + static_cast<int>(40 * p.scale),
+          "it follows the page's window");
+  }
+
+  /* ---- the user moves the DevTools window: from then on it stays put ---- */
+  SetWindowPos(hwnd, nullptr, 40, 50, 700, 520, SWP_NOZORDER);
+  Pump(100);
+  p.MoveTo(p.work.right - p.outer_w);
+  Pump(100);
+  {
+    RECT kept = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &kept);
+    fprintf(stderr, "  [moved] after the user's move: %ld,%ld %ldx%ld\n", kept.left, kept.top,
+            kept.right - kept.left, kept.bottom - kept.top);
+    CHECK(kept.left == 40 && kept.top == 50 && kept.right - kept.left == 700 &&
+              kept.bottom - kept.top == 520,
+          "the page's window moved again: the DevTools window the user moved did not");
+  }
+
+  /* closed there and opened again: back where the user left it, while the
+   * page's window is elsewhere by then */
+  PressF12(p.v.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(p.v.view) == nullptr, "F12 closes the DevTools window");
+  fe.view = nullptr;
+  p.MoveTo(p.work.left);
+  CHECK_EQ(tinyWebViewOpenDevTools(p.v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(p.v.view);
+  }
+  CHECK(fe.view != nullptr, "the DevTools window opens again");
+  if (!fe.view) return;
+  hwnd = FindDevToolsWindow();
+  CHECK(hwnd != nullptr, "the DevTools window exists again");
+  Pump(100);
+  {
+    RECT back = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &back);
+    fprintf(stderr, "  [moved] reopened: %ld,%ld %ldx%ld\n", back.left, back.top,
+            back.right - back.left, back.bottom - back.top);
+    const int px = 2;  /* the size makes a round trip through CSS px */
+    const bool there = abs(static_cast<int>(back.left - 40)) <= px &&
+                       abs(static_cast<int>(back.top - 50)) <= px &&
+                       abs(static_cast<int>((back.right - back.left) - 700)) <= px &&
+                       abs(static_cast<int>((back.bottom - back.top) - 520)) <= px;
+    CHECK(there, "it comes back where the user left it, not beside the page");
+  }
+  p.MoveTo(p.work.right - p.outer_w);
+  Pump(100);
+  {
+    RECT kept = {0, 0, 0, 0};
+    GetWindowRect(hwnd, &kept);
+    const bool there = kept.left == 40 && kept.top == 50 && kept.right - kept.left == 700 &&
+                       kept.bottom - kept.top == 520;
+    CHECK(there, "a place the user chose is kept: the window does not follow the page");
+  }
+  PressF12(p.v.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(p.v.view) == nullptr, "F12 closes the DevTools window");
+  fe.view = nullptr;
+}
+
+/* Closing the DevTools window and opening it again. The front-end view is
+ * destroyed from inside the window's WM_DESTROY; the inspected page used to
+ * keep the dead view and its sink, so the next backend event went into freed
+ * memory and a second tinyWebViewOpenDevTools "showed" a window that no
+ * longer existed. Now the page forgets the view (the agent detaches with the
+ * last client), and the window comes back with what the front-end asked the
+ * embedder to remember, the zoom and its place. */
+E2E_TEST(devtools_window_reopen) {
+  View v(400, 300, 1.0, nullptr);
+  View fe(0, 0, 1.0, nullptr, false);
+  const char* kBooted =
+      "typeof WebInspector!=='undefined'&&!!WebInspector.targetManager&&"
+      "!!WebInspector.targetManager.mainTarget()";
+
+  /* ---- asked for while the page is still loading, as an embedder does that
+   * opens DevTools right after it starts its page. A page may still move its
+   * window while it loads, and the DevTools window goes beside the page: so
+   * the window waits for the load - and does not wait past 1.5 s, because a
+   * page that never finishes loading is just when DevTools is wanted. ---- */
+  struct Asked {
+    const char* image;      /* the page's one subresource */
+    const char* what;
+    bool done_when_opened;  /* what is checked */
+    bool within;            /* opened in under 1.3 s */
+  };
+  const Asked asked[] = {
+      {"/slow?ms=300", "when the page has loaded (as soon as the load is done)", true, true},
+      {"/slow?ms=3000", "1.5 s after the request at the latest (the page is still loading)", false, false},
+  };
+  for (size_t i = 0; i < sizeof(asked) / sizeof(asked[0]); ++i) {
+    v.got_done = false;
+    const std::string html = std::string("<!DOCTYPE html><html><body><img src='") + kServer + asked[i].image + "'></body></html>";
+    CHECK_EQ(tinyWebViewLoadHTML(v.view, html.c_str(), "http://e2e.local/loading.html"), TINY_OK);
+    CHECK_EQ(tinyWebViewOpenDevTools(v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+    CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr, "not while the page is still loading");
+    const ULONGLONG asked_at = GetTickCount64();
+    bool done_when_opened = false;
+    for (int tick = 0; tick < 400 && !fe.view; ++tick) {
+      Pump(20);
+      fe.view = tinyWebViewGetDevToolsView(v.view);
+      done_when_opened = v.got_done;
+    }
+    const ULONGLONG waited = GetTickCount64() - asked_at;
+    fprintf(stderr, "  [defer] %s: opened after %llu ms, page %s\n", asked[i].image,
+            static_cast<unsigned long long>(waited), done_when_opened ? "loaded" : "loading");
+    CHECK(fe.view != nullptr, "the DevTools window opens");
+    CHECK(done_when_opened == asked[i].done_when_opened, asked[i].what);
+    CHECK((waited < 1300) == asked[i].within, asked[i].what);
+    if (!fe.view) return;
+    CHECK(WaitJs(&fe, kBooted, 25000), "that front-end loads and connects to the page");
+    HWND first = FindDevToolsWindow();
+    if (first) PostMessageW(first, WM_CLOSE, 0, 0);
+    Pump(400);
+    CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr, "closed again");
+    fe.view = nullptr;
+  }
+  /* wait for the slow page's image, so that it cannot arrive in the middle of what follows */
+  for (int i = 0; i < 200 && !v.got_done; ++i) Pump(20);
+
+  Load(&v,
+      "<!DOCTYPE html><html><head><title>reopen</title></head><body><p>before</p>"
+      "<script>console.log('before the window was closed');</script></body></html>",
+      "http://e2e.local/reopen.html");
+  CHECK_EQ(tinyWebViewOpenDevTools(v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(v.view);
+  }
+  CHECK(fe.view != nullptr, "opening DevTools creates the front-end view");
+  if (!fe.view) return;
+  CHECK(WaitJs(&fe, kBooted, 25000), "front-end loads and connects to the page");
+  /* what the front-end asks the embedder to remember */
+  CHECK(JsBool(&fe, "(function(){WebInspector.settings.createSetting('tinyProbe','none').set('kept');return true;})()"),
+        "front-end stores a setting through the embedder");
+  /* one zoom step from 100% (whatever this window opened at): 1 -> 1.1 */
+  const unsigned key_down = 1, key_up = (1u << 30) | (1u << 31);
+  tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, '0', key_down, TINY_MOD_CTRL);
+  tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, '0', key_up, TINY_MOD_CTRL);
+  const double base = tinyWebViewGetDeviceScaleFactor(fe.view);
+  tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, 0xBB, key_down, TINY_MOD_CTRL);
+  tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, 0xBB, key_up, TINY_MOD_CTRL);
+  CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), base * 1.1, 1e-6);
+  HWND hwnd = FindDevToolsWindow();
+  CHECK(hwnd != nullptr, "the DevTools window exists");
+  RECT placed;
+  memset(&placed, 0, sizeof(placed));
+  if (hwnd) {
+    SetWindowPos(hwnd, nullptr, 40, 50, 700, 520, SWP_NOZORDER);
+    Pump(150);
+    GetClientRect(hwnd, &placed);
+  }
+
+  /* closing, the way the X button does */
+  if (hwnd) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr,
+        "a closed window is no longer this page's DevTools front-end");
+  fe.view = nullptr;
+  /* the page goes on producing inspector events with the front-end gone */
+  Load(&v,
+      "<!DOCTYPE html><html><head><title>reopen 2</title></head><body><p>after</p>"
+      "<script>console.log('after the window was closed');</script></body></html>",
+      "http://e2e.local/reopen2.html");
+  Pump(300);
+  CHECK(Js(&v, "document.body.textContent.indexOf('after')>=0") == "true", "the page still runs");
+
+  /* opening it again */
+  CHECK_EQ(tinyWebViewOpenDevTools(v.view, TINY_DEVTOOLS_WINDOW), TINY_OK);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(v.view);
+  }
+  CHECK(fe.view != nullptr, "opening DevTools again creates a new front-end view");
+  if (!fe.view) return;
+  CHECK(WaitJs(&fe, kBooted, 25000), "the new front-end loads and connects to the page");
+  CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), base * 1.1, 1e-6);
+  CHECK_EQ(Js(&fe, "WebInspector.settings.createSetting('tinyProbe','none').get()"), "kept");
+  HWND again = FindDevToolsWindow();
+  CHECK(again != nullptr, "the DevTools window exists again");
+  RECT outer;
+  RECT client;
+  GetWindowRect(again, &outer);
+  GetClientRect(again, &client);
+  fprintf(stderr, "  [reopen] outer %ld,%ld client %ldx%ld\n", outer.left, outer.top, client.right, client.bottom);
+  CHECK(outer.left == 40 && outer.top == 50, "the window reopens where it was closed");
+  CHECK(abs(static_cast<int>(client.right - placed.right)) <= 2 &&
+            abs(static_cast<int>(client.bottom - placed.bottom)) <= 2,
+        "at the size it was closed with");
+  /* Ctrl + 0 puts the zoom back for whatever opens the window next */
+  tinyWebViewKeyRawEvent(fe.view, TINY_KEY_DOWN, '0', key_down, TINY_MOD_CTRL);
+  tinyWebViewKeyRawEvent(fe.view, TINY_KEY_UP, '0', key_up, TINY_MOD_CTRL);
+  CHECK_NEAR(tinyWebViewGetDeviceScaleFactor(fe.view), base, 1e-6);
+
+  /* F12 closes the window from inside it - it is being closed while it is
+   * delivering that very key - and opens it again from the page */
+  PressF12(fe.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr && FindDevToolsWindow() == nullptr,
+        "F12 in the DevTools window closes it");
+  fe.view = nullptr;
+  PressF12(v.view);
+  for (int i = 0; i < 100 && !fe.view; ++i) {
+    Pump(20);
+    fe.view = tinyWebViewGetDevToolsView(v.view);
+  }
+  CHECK(fe.view != nullptr, "F12 in the page opens the DevTools window again");
+  if (!fe.view) return;
+  CHECK(WaitJs(&fe, kBooted, 25000), "the front-end loads and connects to the page");
+  CHECK(FindDevToolsWindow() != nullptr, "the DevTools window exists again");
+  PressF12(v.view);
+  Pump(400);
+  CHECK(tinyWebViewGetDevToolsView(v.view) == nullptr && FindDevToolsWindow() == nullptr,
+        "F12 in the page closes it again");
+  fe.view = nullptr;  /* the page view owns the front-end view */
+}
+
 /* The built-in DevTools window reads its front-end from the directory the
  * remote debugging server serves (TINY_DEVTOOLS_FE, devtools_fe/ next to the
  * DLL or the exe, the tree's out\devtools_fe) - not from the source tree
@@ -562,6 +1271,13 @@ std::string MarkedFrontendDir() {
     std::ofstream out((dir + L"\\inspector.html").c_str(), std::ios::binary);
     out << html;
   }
+  /* and the look override a front-end folder may carry: the loader is to run
+   * it right after the page's own script, when the front-end is defined but
+   * has not built its widgets yet */
+  {
+    std::ofstream out((dir + L"\\tiny_theme.js").c_str(), std::ios::binary);
+    out << "window.__feTheme = { ran: true, webInspector: typeof WebInspector, appendStyle: typeof (WebInspector && WebInspector.appendStyle) };";
+  }
   std::string narrow;
   narrow.resize(WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr));
   WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, &narrow[0], (int)narrow.size(), nullptr, nullptr);
@@ -595,6 +1311,14 @@ E2E_TEST(devtools_frontend_dir_env) {
   CHECK(fe.view != nullptr, "opening DevTools creates the front-end view");
   CHECK(fe.view && WaitJs(&fe, "!!window.__feFromEnvDir", 15000),
         "the DevTools window loaded inspector.html from TINY_DEVTOOLS_FE");
+  /* tiny_theme.js sits next to that inspector.html: it runs, once, after the
+   * page's own script, with the front-end's style sheet entry point defined */
+  CHECK(fe.view && WaitJs(&fe, "!!(window.__feTheme && window.__feTheme.ran === true)", 15000),
+        "tiny_theme.js from the front-end folder runs");
+  CHECK(JsBool(&fe, "window.__feTheme.webInspector === 'object'"),
+        "after inspector.js, which defines WebInspector");
+  CHECK(JsBool(&fe, "window.__feTheme.appendStyle === 'function'"),
+        "and its appendStyle can still be wrapped");
   fe.view = nullptr;
 }
 

@@ -153,6 +153,14 @@ def main():
         if not os.path.isdir(images):
             sys.exit('missing %s - the DevTools front-end images' % images)
         shutil.copytree(images, os.path.join(out, 'devtools_fe', 'Images'), dirs_exist_ok=True)
+        # the look of the built-in DevTools window: the kernel runs tiny_theme.js
+        # right after inspector.js when it sits next to it, and that overlays
+        # tiny_theme.css on the front-end (tools/devtools_theme)
+        theme = os.path.join(ROOT, 'tools', 'devtools_theme')
+        for name in ('tiny_theme.js', 'tiny_theme.css'):
+            if not os.path.exists(os.path.join(theme, name)):
+                sys.exit('missing %s - the DevTools theme' % os.path.join(theme, name))
+            shutil.copy2(os.path.join(theme, name), os.path.join(out, 'devtools_fe', name))
     if args.sdk or args.nodejs:
         os.makedirs(os.path.join(out, 'tiny'))
         shutil.copy2(os.path.join(ROOT, 'src', 'tiny.h'), os.path.join(out, 'tiny', 'tiny.h'))

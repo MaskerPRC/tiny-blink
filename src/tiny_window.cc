@@ -56,6 +56,19 @@ TinyWebWindow* WindowFromHwnd(HWND hwnd) {
   return reinterpret_cast<TinyWebWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 }
 
+/* The window that shows a view made by tinyWebWindowCreate, null for a view
+ * the host embedded itself (tiny_blink.cc asks where to put a DevTools window
+ * relative to the page it inspects). A view knows neither its public handle
+ * nor its window; what it keeps is its delegate, and a window gives its view
+ * a delegate struct of its own - so that is what identifies it. */
+TinyWebWindow* WindowOfView(const TinyWebViewDelegate* delegate) {
+  if (!delegate) return nullptr;
+  WindowList& windows = Windows();
+  for (size_t i = 0; i < windows.size(); ++i)
+    if (&windows[i]->window_delegate == delegate) return windows[i];
+  return nullptr;
+}
+
 /* is the callback present in this delegate version and set? (size first: a
  * delegate that predates the field does not have those bytes to read) */
 static bool Has(const TinyWebViewDelegate* d, size_t offset) {
@@ -246,6 +259,11 @@ static bool UserAllowsClose(TinyWebWindow* win) {
   return win->user_delegate->on_window_closing(win->user_delegate->user) != 0;
 }
 
+/* told by WndProc each time a window moved, was resized, was minimised or was
+ * restored (not for a z-order change alone): tiny_blink.cc keeps the DevTools
+ * window beside the page */
+static void (*g_window_moved)(TinyWebView* view) = nullptr;
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   TinyWebWindow* win = WindowFromHwnd(hwnd);
   switch (msg) {
@@ -283,6 +301,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (was_live && Windows().empty()) PostQuitMessage(0);
       }
       return 0;
+    case WM_WINDOWPOSCHANGED: {
+      /* the default procedure sends WM_MOVE / WM_SIZE (the view follows a
+         resize there); only then is the window where it ends up. Minimising
+         and restoring come through here as a move too (measured: SWP_NOMOVE
+         and SWP_NOSIZE are clear); a z-order change alone has both set */
+      const LRESULT result = DefWindowProcW(hwnd, msg, wp, lp);
+      const WINDOWPOS* pos = reinterpret_cast<const WINDOWPOS*>(lp);
+      if (win && win->view && g_window_moved &&
+          (!(pos->flags & SWP_NOMOVE) || !(pos->flags & SWP_NOSIZE)))
+        g_window_moved(win->view);
+      return result;
+    }
     case WM_ERASEBKGND:
       return 1;  /* the whole client area is redrawn from the back buffer */
     case WM_PAINT: {
@@ -771,6 +801,24 @@ extern "C" TINY_API TinyWebWindow* tinyWebWindowCreate(
   SetTimer(hwnd, kTickTimerId, kTickMs, nullptr);
   if (!(g_runtime && g_runtime->headless)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
   return win;
+}
+
+void tiny::internal::SetWindowMovedHandler(void (*handler)(TinyWebView* view)) {
+  g_window_moved = handler;
+}
+
+/* A window's client area to w x h device pixels, the window (frame included)
+   at x, y: what tinyWebWindowCreate does with its first size, again. (Both
+   are declared in tiny_window.h inside tiny::internal; defined here, after
+   WndProc, in the global namespace like the rest of this file.) */
+tiny_status tiny::internal::MoveClientArea(TinyWebWindow* win, int x, int y, int w, int h) {
+  if (!win) return TINY_ERR_HANDLE_DEAD;
+  if (!win->hwnd) return TINY_ERR_HANDLE_DEAD;
+  RECT rc = {0, 0, w, h};
+  AdjustWindowRect(&rc, static_cast<DWORD>(GetWindowLongPtrW(win->hwnd, GWL_STYLE)), FALSE);
+  SetWindowPos(win->hwnd, nullptr, x, y, rc.right - rc.left, rc.bottom - rc.top,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+  return TINY_OK;
 }
 
 static tiny_status CheckWin(TinyWebWindow* win) {

@@ -1,0 +1,36 @@
+diff --git a/third_party/WebKit/Source/core/paint/FilterPainter.cpp b/third_party/WebKit/Source/core/paint/FilterPainter.cpp
+index f3dfb3e..f435749 100644
+--- a/third_party/WebKit/Source/core/paint/FilterPainter.cpp
++++ b/third_party/WebKit/Source/core/paint/FilterPainter.cpp
+@@ -61,14 +61,23 @@ FilterPainter::FilterPainter(PaintLayer& layer, GraphicsContext& context, const
+     ASSERT(m_layoutObject);
+     if (!context.paintController().displayItemConstructionIsDisabled()) {
+         FilterOperations filterOperations(layer.computeFilterOperations(m_layoutObject->styleRef()));
+-        OwnPtr<WebFilterOperations> webFilterOperations = adoptPtr(Platform::current()->compositorSupport()->createFilterOperations());
+-        builder.buildFilterOperations(filterOperations, webFilterOperations.get());
+-        // FIXME: It's possible to have empty WebFilterOperations here even
+-        // though the SkImageFilter produced above is non-null, since the
+-        // layer's FilterEffectBuilder can have a stale representation of
+-        // the layer's filter. See crbug.com/502026.
+-        if (webFilterOperations->isEmpty())
+-            return;
++        OwnPtr<WebFilterOperations> webFilterOperations;
++        // tiny: an embedder that runs without a compositor (acceleratedCompositingEnabled
++        // == false on every view) has no compositorSupport() either. The operations only
++        // carry the filter to the compositor (appendToWebDisplayItemList); replaying into
++        // a canvas goes by the Skia image filter built above. Paint without them instead
++        // of dereferencing null: the first painted filter took the process down (the
++        // DevTools front-end's tooltips have a drop-shadow).
++        if (WebCompositorSupport* compositorSupport = Platform::current()->compositorSupport()) {
++            webFilterOperations = adoptPtr(compositorSupport->createFilterOperations());
++            builder.buildFilterOperations(filterOperations, webFilterOperations.get());
++            // FIXME: It's possible to have empty WebFilterOperations here even
++            // though the SkImageFilter produced above is non-null, since the
++            // layer's FilterEffectBuilder can have a stale representation of
++            // the layer's filter. See crbug.com/502026.
++            if (webFilterOperations->isEmpty())
++                return;
++        }
+         LayoutRect visualBounds(rootRelativeBounds);
+         if (layer.enclosingPaginationLayer()) {
+             // Filters are set up before pagination, so we need to make the bounding box visual on our own.

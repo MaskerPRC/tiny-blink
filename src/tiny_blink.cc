@@ -11,7 +11,7 @@
 
 #include "tiny_internal.h"
 #include "tiny_compat.h"
-
+#include "tiny_window.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1267,6 +1267,18 @@ class DeferredDispatchTask : public blink::WebTaskRunner::Task {
   bool inbox_;  /* deliver backend messages; else run deferred client commands */
 };
 
+/* frees the DevTools window object after the user closed its window: the
+ * front-end view is destroyed from inside WM_DESTROY, which is no moment to
+ * delete the object that message is still being handled through */
+class DeleteWindowTask : public blink::WebTaskRunner::Task {
+ public:
+  explicit DeleteWindowTask(TinyWebWindow* window) : window_(window) {}
+  void run() override { tinyWebWindowDestroy(window_); }
+
+ private:
+  TinyWebWindow* window_;
+};
+
 class BlinkWebView : public WebViewImpl, public devtools::Target {
  public:
   /* native function bindings (M6) and devtools bridge state */
@@ -1282,6 +1294,20 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
   BlinkWebView* devtools_target_ = nullptr;  /* fe -> inspected page */
   TinyWebWindow* fe_window_ = nullptr;       /* inspected page -> fe window */
   BlinkWebView* fe_view_ = nullptr;
+  /* the embedder opened this page's DevTools window: F12 may open it again */
+  bool devtools_used_ = false;
+  /* when the DevTools window was asked for while the page was still loading
+     (0: not pending); see OpenDevToolsWindow */
+  double devtools_pending_since_ = 0.0;
+  /* The DevTools window follows the page's window while the user has not
+     moved it themselves (fe_user_placed_, see WindowMoved); fe_placing_ is
+     set while the kernel moves it, fe_rect_ is where it was left then;
+     fe_replant_ says the page's window moved while the DevTools window was
+     minimised, so that it still has to be put beside the page (see Tick). */
+  bool fe_user_placed_ = false;
+  bool fe_placing_ = false;
+  bool fe_replant_ = false;
+  RECT fe_rect_ = {0, 0, 0, 0};
 
   BlinkWebView(const TinyWebViewConfig* config, TinyWebView* handle)
       : delegate_(config->delegate),
@@ -1387,6 +1413,9 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
 
   void Destroy() override {
     if (!web_view_) return;
+    /* this view is the DevTools front-end of another page: that page delivers
+     * into this view, so it has to forget it before anything below is freed */
+    if (devtools_target_) devtools_target_->FrontendClosed(this);
     /* the protocol compatibility layer keeps state per remote client
        (tiny_compat.cc): this page's clients are gone with it */
     for (size_t i = 0; i < sinks_.size(); ++i)
@@ -1489,7 +1518,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     /* the DevTools front-end can zoom (Ctrl + / - / 0) once its embedder
        entry exists; the scopes above are closed by now */
     if (is_devtools_frontend_ && host_injected_ && !zoom_keys_installed_)
-      zoom_keys_installed_ = EvalScriptRaw(ZoomKeysScript()) == TINY_OK;
+      zoom_keys_installed_ = EvalScriptRaw(ZoomKeysScript(zoom_factor_)) == TINY_OK;
     if (web_view_) {
       web_view_->updateAllLifecyclePhases();
       SyncPagePopup();
@@ -1518,6 +1547,17 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
         dirty_ = true;
       }
     }
+    /* The page's window moved while the DevTools window was minimised
+       (WindowMoved): now that the window is back, it goes beside the page.
+       Not from inside the window's own WM_WINDOWPOSCHANGED, but here. */
+    if (fe_replant_ && fe_window_) {
+      const HWND devtools = static_cast<HWND>(tinyWebWindowGetHandle(fe_window_));
+      if (devtools && !IsIconic(devtools)) {
+        fe_replant_ = false;
+        PlaceDevToolsWindow();
+      }
+    }
+    OpenPendingDevToolsWindow();
     return TINY_OK;
   }
 
@@ -1769,6 +1809,11 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
   tiny_status KeyRaw(int type, unsigned vk, unsigned native_lparam,
                      unsigned mods) override {
     if (!widget_) return TINY_ERR_HANDLE_DEAD;
+    /* F12 opens or closes the DevTools window, as in a browser - for a page
+       whose DevTools the embedder has opened, which is what opts it in */
+    if (type == TINY_KEY_DOWN && vk == VK_F12 && !(mods & TINY_MOD_AUTOREPEAT) &&
+        DevToolsHotkey())
+      return TINY_OK;
     blink::WebKeyboardEvent e;  /* the ctor sets size; do not memset */
     e.type = type == TINY_KEY_DOWN ? blink::WebInputEvent::RawKeyDown
                                    : blink::WebInputEvent::KeyUp;
@@ -2670,9 +2715,18 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
    * The M49 front-end has no zoom of its own and its text is 11-12 CSS px.
    * Ctrl + makes one CSS pixel of the front-end cover more device pixels -
    * what a browser zoom does - and leaves the inspected page alone. */
+  /* The zoom a DevTools window opens with when the user has not chosen one in
+   * this process: 125%. The front-end's text is 12 CSS px - the size today's
+   * DevTools uses - which on a 5K panel at Windows' 150% is two thirds the
+   * physical size it has on a 96-dpi monitor; Chrome's DevTools gets zoomed to
+   * 125% with Ctrl + on such a screen, and this window's Ctrl + does the same.
+   * Ctrl + 0 is the user's "100%" and is remembered like any other choice. */
+  static constexpr double kDefaultDevToolsZoom = 1.25;
+
   tiny_status SetZoom(double factor) {
     if (!web_view_ || factor < 0.2 || factor > 6.0) return TINY_ERR_INVALID_ARG;
     device_scale_ = zoom_base_scale_ * factor;
+    zoom_factor_ = factor;
     web_view_->setDeviceScaleFactor(static_cast<float>(device_scale_));
     web_view_->resize(blink::WebSize(CssWidth(), CssHeight()));
     dirty_ = true;
@@ -2680,14 +2734,34 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     return TINY_OK;
   }
 
-  /* installed into the front-end's document once __tinyEmbedder exists */
-  static const char* ZoomKeysScript() {
-    return
+  /* the zoom a DevTools window opens with: the one the user left it at
+   * (Preferences()["tinyZoom"]), else the default. A stored 1.0 is a choice
+   * like any other: 100%. */
+  static double DevToolsZoomFactor() {
+    const std::map<std::string, std::string>& prefs = Preferences();
+    std::map<std::string, std::string>::const_iterator it = prefs.find("tinyZoom");
+    if (it != prefs.end()) {
+      const double factor = atof(it->second.c_str());
+      if (factor >= 0.2 && factor <= 6.0) return factor;
+    }
+    return kDefaultDevToolsZoom;
+  }
+
+  void RestoreZoom() {
+    const double factor = DevToolsZoomFactor();
+    if (factor != 1.0) SetZoom(factor);
+  }
+
+  /* installed into the front-end's document once __tinyEmbedder exists; it
+   * steps from the zoom the window currently has */
+  static std::string ZoomKeysScript(double factor) {
+    return std::string(
         "(function(){"
         "if(window.__tinyZoomKeys)return;"
         "window.__tinyZoomKeys=true;"
         "var levels=[0.33,0.5,0.67,0.75,0.8,0.9,1,1.1,1.25,1.5,1.75,2,2.5,3];"
-        "var index=levels.indexOf(1);"
+        "var index=levels.indexOf(") + base::DoubleToString(factor) + ");"
+        "if(index<0)index=levels.indexOf(1);"
         "document.addEventListener('keydown',function(event){"
         "if(!(event.ctrlKey||event.metaKey)||event.altKey)return;"
         "var key=event.key;"
@@ -3132,15 +3206,43 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
       return;
     }
     if (method == "getPreferences") {
-      Ack(id, "{}");
+      /* what the front-end asked to remember (see Preferences()) */
+      base::DictionaryValue prefs;
+      for (std::map<std::string, std::string>::const_iterator it = Preferences().begin();
+           it != Preferences().end(); ++it)
+        prefs.SetString(it->first, it->second);
+      std::string json;
+      base::JSONWriter::Write(prefs, &json);
+      Ack(id, json);
+      return;
+    }
+    if (method == "setPreference") {
+      const std::string name = ParamToString(params, 0);
+      if (!name.empty()) Preferences()[name] = ParamToString(params, 1);
+      return;
+    }
+    if (method == "removePreference") {
+      Preferences().erase(ParamToString(params, 0));
+      return;
+    }
+    if (method == "clearPreferences") {
+      Preferences().clear();
       return;
     }
     if (method == "tinySetZoom") {
       /* not a DevToolsAPI call: ZoomKeysScript() sends it (Ctrl + / - / 0) */
       double factor = 1.0;
       if (params) params->GetDouble(0, &factor);
-      SetZoom(factor);
+      if (SetZoom(factor) == TINY_OK)
+        Preferences()["tinyZoom"] = base::DoubleToString(factor);
       return;  /* nothing is waiting for an answer */
+    }
+    if (method == "inspectedURLChanged" && devtools_target_ &&
+        devtools_target_->fe_window_) {
+      /* the window is named after the page it shows, the way Chrome names it
+         ("Developer Tools - <url>"); this view is the front-end */
+      tinyWebWindowSetTitle(devtools_target_->fe_window_,
+                            ("Developer Tools - " + ParamToString(params, 0)).c_str());
     }
     /* everything else (bringToFront/setIsDocked/inspectedURLChanged/...):
      * acknowledge with null so frontend callbacks resolve */
@@ -3161,12 +3263,305 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
     if (fe_view_) fe_view_->EvalScriptRaw("DevToolsAPI.dispatchMessage(" + json + ");");
   }
 
+  /* What the DevTools front-end asks its embedder to remember - its theme, the
+   * panel that was open, sidebar widths, console history - and, with it, what
+   * this window itself remembers: the zoom and the place the user left it at.
+   * Kept for the life of the process: the DevTools window can be closed and
+   * opened again, and finds everything as it was. */
+  static std::map<std::string, std::string>& Preferences() {
+    static std::map<std::string, std::string> prefs;
+    return prefs;
+  }
+
+  /* the DevTools window's place as FrontendClosed stored it: left/top of the
+   * window and the size of its client area, all in device pixels */
+  bool SavedDevToolsRect(RECT* rect) {
+    const std::map<std::string, std::string>& prefs = Preferences();
+    std::map<std::string, std::string>::const_iterator it = prefs.find("tinyDevToolsRect");
+    if (it == prefs.end()) return false;
+    long long v[4] = {0, 0, 0, 0};
+    std::string number;
+    size_t n = 0;
+    for (size_t i = 0; i <= it->second.size() && n < 4; ++i) {
+      const char c = i < it->second.size() ? it->second[i] : ',';
+      if (c == ',' || c == ' ') {
+        if (!number.empty()) v[n++] = _atoi64(number.c_str());
+        number.clear();
+      } else if (c == '-' || (c >= '0' && c <= '9')) {
+        number += c;
+      } else {
+        return false;
+      }
+    }
+    if (n != 4 || v[2] < 300 || v[3] < 200) return false;
+    rect->left = static_cast<LONG>(v[0]);
+    rect->top = static_cast<LONG>(v[1]);
+    rect->right = static_cast<LONG>(v[0] + v[2]);
+    rect->bottom = static_cast<LONG>(v[1] + v[3]);
+    return true;
+  }
+
+  /* The DevTools front-end view of this page is being destroyed: its window
+   * was closed. Forget it, drop its sink the way a remote client's is dropped
+   * (the agent detaches with the last client), remember where the window was,
+   * and free the window object once the message that closed it is done. */
+  void FrontendClosed(BlinkWebView* fe) {
+    if (fe_view_ == fe) fe_view_ = nullptr;
+    if (g_active_fe == fe) g_active_fe = nullptr;
+    for (size_t i = deferred_.size(); i > 0; --i)
+      if (deferred_[i - 1].sink.kind == kSinkFrontend)
+        deferred_.erase(deferred_.begin() + (i - 1));
+    RemoveSink(kSinkFrontend, 0);
+    TinyWebWindow* window = fe_window_;
+    fe_window_ = nullptr;
+    if (!window) return;
+    HWND hwnd = static_cast<HWND>(tinyWebWindowGetHandle(window));
+    RECT outer;
+    RECT client;
+    memset(&outer, 0, sizeof(outer));
+    memset(&client, 0, sizeof(client));
+    /* (:: - WebViewImpl has a GetWindowRect of its own). A window the user
+       never moved is not remembered: where it goes is worked out again from
+       the page's window when it opens next */
+    if (fe_user_placed_ && hwnd && !IsIconic(hwnd) && ::GetWindowRect(hwnd, &outer) &&
+        GetClientRect(hwnd, &client) && client.right >= 300 &&
+        client.bottom >= 200) {
+      Preferences()["tinyDevToolsRect"] =
+          std::to_string((long long)outer.left) + "," +
+          std::to_string((long long)outer.top) + "," +
+          std::to_string((long long)client.right) + "," +
+          std::to_string((long long)client.bottom);
+    }
+    PostTaskToCurrentPump(new DeleteWindowTask(window));
+  }
+
+  /* F12 in a page or in its DevTools window (KeyRaw). With a window open, F12
+   * closes it, as Chrome's does; closed, F12 opens it again - but only for a
+   * page whose DevTools the embedder has opened, since it is the embedder that
+   * decides whether a page has DevTools at all. Answers whether the key was
+   * taken. */
+  bool DevToolsHotkey() {
+    BlinkWebView* page = devtools_target_ ? devtools_target_ : this;
+    if (page->fe_window_) {
+      HWND hwnd = static_cast<HWND>(tinyWebWindowGetHandle(page->fe_window_));
+      /* posted, not done here: this runs inside the key message that window
+         is delivering (WM_KEYDOWN -> Blink -> back into the kernel) */
+      if (hwnd) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      return true;
+    }
+    return page->devtools_used_ && page->OpenDevToolsWindow() == TINY_OK;
+  }
+
   /* ---- M4b: devtools in our own window, rendered by our own kernel ---- */
   tiny_status OpenDevToolsWindow() override {
-    if (fe_window_) {
-      tinyWebWindowShow(fe_window_, 1);
+    if (fe_window_ || devtools_pending_since_ > 0.0) {
+      /* already open (or about to be): bring it in front, restored if it was
+         minimised */
+      HWND open = fe_window_ ? static_cast<HWND>(tinyWebWindowGetHandle(fe_window_)) : nullptr;
+      if (open) {
+        if (IsIconic(open)) ShowWindow(open, SW_RESTORE);
+        SetForegroundWindow(open);
+      }
+      if (fe_window_) tinyWebWindowShow(fe_window_, 1);
       return TINY_OK;
     }
+    /* A page that is still loading may yet move its window when its scripts
+       run (an installer centres its own), and the DevTools window goes beside
+       the page: wait for the load - but not past 1.5 s, a page that never
+       finishes loading is just when DevTools is wanted. Tick() opens it. */
+    if (loading_state_ == TINY_LOAD_LOADING && main_frame_) {
+      devtools_pending_since_ = MonoNow();
+      return TINY_OK;
+    }
+    return OpenDevToolsWindowNow();
+  }
+
+  /* The DevTools window opens for a page whose load was asked for and is not
+   * done: when the load is done, or 1.5 s after the request at the latest. */
+  void OpenPendingDevToolsWindow() {
+    if (!(devtools_pending_since_ > 0.0) || fe_window_) return;
+    if (loading_state_ != TINY_LOAD_DONE && MonoNow() - devtools_pending_since_ < 1.5) return;
+    devtools_pending_since_ = 0.0;
+    OpenDevToolsWindowNow();
+  }
+
+  /* Where the DevTools window goes by default. All sizes are CSS px - a
+     window of that many *device* pixels on a 150% display is a two-thirds-
+     size stamp with every panel crammed together. The front-end lays itself
+     out in about 1200x800 CSS px at 100%, so the window shows that much at
+     the zoom it opens with (DevToolsZoomFactor). It goes beside the
+     inspected page: to the right of it when the monitor has room, else to
+     its left, narrowed to what fits. With no page window, or no room beside
+     it, it is centred on the page's monitor. x and y are where the window
+     goes, frame included; out_scale is the device scale they are in. */
+  void DevToolsDefaultPlace(int* x, int* y, int* width, int* height,
+                           double* out_scale) {
+    const double scale = EngineDeviceScale();
+    const double zoom = DevToolsZoomFactor();
+    *out_scale = scale;
+    *width = static_cast<int>(1200 * zoom + 0.5);
+    *height = static_cast<int>(800 * zoom + 0.5);
+    *x = 120;
+    *y = 120;
+    POINT origin = {0, 0};
+    RECT page = {0, 0, 0, 0};
+    bool page_known = false;
+    if (TinyWebWindow* page_window = internal::WindowOfView(delegate_)) {
+      HWND page_hwnd = static_cast<HWND>(tinyWebWindowGetHandle(page_window));
+      RECT rect;
+      /* shown or not: a window already has the place it will be shown at */
+      if (page_hwnd && !IsIconic(page_hwnd) && ::GetWindowRect(page_hwnd, &rect) &&
+          rect.right > rect.left && rect.bottom > rect.top) {
+        page = rect;
+        page_known = true;
+      }
+    }
+    MONITORINFO info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor =
+        page_known ? MonitorFromRect(&page, MONITOR_DEFAULTTONEAREST)
+                   : MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+    if (GetMonitorInfoW(monitor, &info)) {
+      const int work_w = info.rcWork.right - info.rcWork.left;
+      const int work_h = info.rcWork.bottom - info.rcWork.top;
+      const int css_w = static_cast<int>(work_w / scale + 0.5);
+      const int css_h = static_cast<int>(work_h / scale + 0.5);
+      if (*width > css_w * 85 / 100) *width = css_w * 85 / 100;
+      if (*height > css_h * 85 / 100) *height = css_h * 85 / 100;
+      int client_w = static_cast<int>(*width * scale + 0.5);
+      const int client_h = static_cast<int>(*height * scale + 0.5);
+      /* what fits, and where the window's edges are, is a matter of the whole
+         window: a frame of its own sits around the client area (11 px of
+         border on a side, 45 of caption on top, on a 150% display) */
+      int outer_w = 0, outer_h = 0;
+      DevToolsOuterSize(client_w, client_h, &outer_w, &outer_h);
+      const int frame_w = outer_w - client_w;
+      *x = info.rcWork.left + (work_w - outer_w) / 2;
+      *y = info.rcWork.top + (work_h - outer_h) / 2;
+      if (page_known) {
+        const int gap = static_cast<int>(16 * scale + 0.5);
+        /* not narrower than 760 CSS px of layout, whatever the zoom */
+        const int min_w = static_cast<int>(760 * zoom * scale + 0.5);
+        const int room_right = info.rcWork.right - page.right - gap;
+        const int room_left = page.left - info.rcWork.left - gap;
+        int side = 0;
+        if (room_right >= outer_w)
+          side = 1;
+        else if (room_left >= outer_w)
+          side = -1;
+        else if (room_right - frame_w >= min_w || room_left - frame_w >= min_w)
+          side = room_right >= room_left ? 1 : -1;
+        if (side != 0) {
+          const int room = side > 0 ? room_right : room_left;
+          if (outer_w > room) outer_w = room;
+          /* rounded down: a CSS width that came back one pixel over would
+             eat into the gap */
+          *width = static_cast<int>((outer_w - frame_w) / scale);
+          *x = side > 0 ? page.right + gap : page.left - gap - outer_w;
+          /* level with the top of the page, kept inside the work area */
+          *y = page.top;
+          if (*y + outer_h > info.rcWork.bottom)
+            *y = info.rcWork.bottom - outer_h;
+          if (*y < info.rcWork.top) *y = info.rcWork.top;
+        }
+      }
+    }
+  }
+
+  /* The size of a DevTools window - frame included - around a client area of
+   * client_w x client_h device px: what tinyWebWindowCreate makes of that
+   * client size (tiny_window.cc, WS_OVERLAPPEDWINDOW). */
+  static void DevToolsOuterSize(int client_w, int client_h, int* outer_w,
+                                int* outer_h) {
+    RECT rc = {0, 0, client_w, client_h};
+    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    *outer_w = rc.right - rc.left;
+    *outer_h = rc.bottom - rc.top;
+  }
+
+  /* Puts the DevTools window where DevToolsDefaultPlace says, now. Used
+     when the page's own window moves or is resized: an installer starts as
+     a splash that covers the screen and shrinks to its window afterwards,
+     so where DevTools went when it opened is no longer beside anything. As
+     long as the user has not moved the DevTools window themselves, it
+     follows the page, the way a docked panel does. */
+  void PlaceDevToolsWindow() {
+    if (!fe_window_) return;
+    int x = 0, y = 0, width = 0, height = 0;
+    double scale = 1.0;
+    DevToolsDefaultPlace(&x, &y, &width, &height, &scale);
+    fe_placing_ = true;
+    internal::MoveClientArea(fe_window_, x, y,
+                             static_cast<int>(width * scale + 0.5),
+                             static_cast<int>(height * scale + 0.5));
+    fe_placing_ = false;
+    fe_rect_ = DevToolsWindowRect();
+  }
+
+  /* this page's DevTools window, and its rect with the frame (a null / zero:
+   * there is none. Only a page has one - the front-end view is shown BY that
+   * window, so inside the front-end it is its page's fe_window_) */
+  HWND DevToolsWindowHwnd() {
+    return fe_window_ ? static_cast<HWND>(tinyWebWindowGetHandle(fe_window_)) : nullptr;
+  }
+  RECT DevToolsWindowRect() {
+    RECT rect = {0, 0, 0, 0};
+    const HWND hwnd = DevToolsWindowHwnd();
+    if (hwnd) ::GetWindowRect(hwnd, &rect);
+    return rect;
+  }
+
+  /* the window that shows this view moved or was resized (tiny_window.cc,
+     WM_WINDOWPOSCHANGED of a real change). This view is the front-end: that
+     was the user, unless the kernel is placing it right now - from then on
+     the window stays where the user put it. This view is a page with its
+     DevTools window open: that window follows (see PlaceDevToolsWindow). */
+  void WindowMoved() {
+    if (devtools_target_) {
+      BlinkWebView* page = devtools_target_;
+      if (page->fe_view_ != this) return;  /* no longer this page's front-end */
+      const HWND self = page->DevToolsWindowHwnd();
+      RECT now = {0, 0, 0, 0};
+      if (self) ::GetWindowRect(self, &now);
+      if (page->fe_placing_) {
+        page->fe_rect_ = now;
+        return;
+      }
+      /* minimised: not a move of the user's. The window is never moved while
+         it is minimised (below), so where it comes back to is where fe_rect_
+         has it - and that is no move either */
+      if (self && IsIconic(self)) return;
+      if (EqualRect(&now, &page->fe_rect_)) return;
+      page->fe_rect_ = now;
+      page->fe_user_placed_ = true;
+      return;
+    }
+    if (!fe_window_ || fe_user_placed_) return;
+    /* a page that is minimised has no side to be beside: the DevTools window
+       stays where it is, and follows again when the page is back */
+    TinyWebWindow* own = internal::WindowOfView(delegate_);
+    const HWND own_hwnd = own ? static_cast<HWND>(tinyWebWindowGetHandle(own)) : nullptr;
+    if (own_hwnd && IsIconic(own_hwnd)) return;
+    /* A minimised DevTools window is not moved: it is not where it will come
+       back to, and Windows keeps the place it restores to anyway (measured).
+       It goes beside the page once it is back (Tick). */
+    const HWND devtools = static_cast<HWND>(tinyWebWindowGetHandle(fe_window_));
+    if (devtools && IsIconic(devtools)) {
+      fe_replant_ = true;
+      return;
+    }
+    PlaceDevToolsWindow();
+  }
+
+  /* what the window layer's SetWindowMovedHandler is given: the view whose
+     window moved, was resized, was minimised or was restored */
+  static void OnWindowMoved(TinyWebView* handle) {
+    BlinkWebView* view = static_cast<BlinkWebView*>(ImplOf(handle));
+    if (view) view->WindowMoved();
+  }
+
+  tiny_status OpenDevToolsWindowNow() {
     /* start the loopback server; the frontend needs a real http origin */
     int port = StartHttpServer(0);
     if (port < 0) return TINY_ERR_INTERNAL;
@@ -3176,49 +3571,64 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
      * host callback API and remote clients keep working beside it */
     if (!EnsureAgent()) return TINY_ERR_INTERNAL;
     AddSink(kSinkFrontend, nullptr, nullptr, 0);
+    /* from now on a window that moves tells its view (WindowMoved) */
+    internal::SetWindowMovedHandler(&BlinkWebView::OnWindowMoved);
 
-    /* Sized in CSS pixels from the primary monitor's work area. The front-end
-       wants about 1200x800 CSS px for its three columns; a window of that many
-       *device* pixels on a 150% display is a two-thirds-size stamp with every
-       panel crammed together. Centred: the inspected page may be anywhere. */
-    int width = 1200;
-    int height = 800;
-    int x = 120;
-    int y = 120;
-    POINT origin = {0, 0};
-    MONITORINFO info;
-    memset(&info, 0, sizeof(info));
-    info.cbSize = sizeof(info);
-    if (GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &info)) {
-      const double scale = EngineDeviceScale();
-      const int work_w = info.rcWork.right - info.rcWork.left;
-      const int work_h = info.rcWork.bottom - info.rcWork.top;
-      const int css_w = static_cast<int>(work_w / scale + 0.5);
-      const int css_h = static_cast<int>(work_h / scale + 0.5);
-      if (width > css_w * 85 / 100) width = css_w * 85 / 100;
-      if (height > css_h * 85 / 100) height = css_h * 85 / 100;
-      const int device_w = static_cast<int>(width * scale + 0.5);
-      const int device_h = static_cast<int>(height * scale + 0.5);
-      x = info.rcWork.left + (work_w - device_w) / 2;
-      y = info.rcWork.top + (work_h - device_h) / 2;
+    int x = 120, y = 120, width = 800, height = 600;
+    double scale = EngineDeviceScale();
+    DevToolsDefaultPlace(&x, &y, &width, &height, &scale);
+    fe_user_placed_ = false;
+    fe_replant_ = false;
+    /* where the user last left this window, as long as that is still on a
+     * monitor; a monitor that has since gone or a size that no longer fits
+     * falls back to the default above. A place the user chose is kept: the
+     * window does not follow the page's window from then on. */
+    RECT saved;
+    if (SavedDevToolsRect(&saved)) {
+      MONITORINFO on;
+      memset(&on, 0, sizeof(on));
+      on.cbSize = sizeof(on);
+      if (GetMonitorInfoW(MonitorFromRect(&saved, MONITOR_DEFAULTTONULL), &on)) {
+        const int room_w = on.rcWork.right - saved.left - 20;
+        const int room_h = on.rcWork.bottom - saved.top - 20;
+        const int fit_w = static_cast<int>(room_w / scale);
+        const int fit_h = static_cast<int>(room_h / scale);
+        if (fit_w >= 400 && fit_h >= 300) {
+          x = saved.left;
+          y = saved.top;
+          width = static_cast<int>((saved.right - saved.left) / scale + 0.5);
+          height = static_cast<int>((saved.bottom - saved.top) / scale + 0.5);
+          if (width > fit_w) width = fit_w;
+          if (height > fit_h) height = fit_h;
+          fe_user_placed_ = true;
+        }
+      }
     }
 
     TinyWebWindowConfig wc;
     memset(&wc, 0, sizeof(wc));
     wc.struct_size = sizeof(TinyWebWindowConfig);
-    wc.x = x;
+    /* 0 is the window layer's "no position given" (CW_USEDEFAULT there): a
+       window worked out to start at the screen's left edge keeps that edge */
+    wc.x = x != 0 ? x : 1;
     wc.y = y;
     wc.width = width;
     wc.height = height;
     wc.size_is_logical = 1;
-    wc.utf8_title = "tiny-blink devtools";
+    /* named after the page it shows once the front-end reports it
+       (inspectedURLChanged), as Chrome names its window */
+    wc.utf8_title = "Developer Tools";
     fe_window_ = tinyWebWindowCreate(&wc);
     if (!fe_window_) return TINY_ERR_INTERNAL;
+    fe_rect_ = DevToolsWindowRect();
+    devtools_used_ = true;
     BlinkWebView* fe =
         static_cast<BlinkWebView*>(ImplOf(tinyWebWindowGetWebView(fe_window_)));
     fe_view_ = fe;
     fe->is_devtools_frontend_ = true;
     fe->devtools_target_ = this;
+    /* the zoom the user chose for this window, else the default */
+    fe->RestoreZoom();
 
     char fe_url[64];
     _snprintf(fe_url, sizeof(fe_url), "http://127.0.0.1:%d/inspector.html",
@@ -3286,6 +3696,7 @@ class BlinkWebView : public WebViewImpl, public devtools::Target {
   double real_scale_ = 1.0;
   double device_scale_;
   double zoom_base_scale_ = 1.0;  /* DevTools front-end: the scale before Ctrl + / - */
+  double zoom_factor_ = 1.0;      /* DevTools front-end: the zoom in effect */
   bool zoom_keys_installed_ = false;
   TinyViewClient view_client_;
   TinyWidgetClient widget_client_;

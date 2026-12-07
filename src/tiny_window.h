@@ -40,6 +40,12 @@ namespace internal {
 std::wstring Utf8ToWide(const char* s);
 std::string WideToUtf8(const std::wstring& s);
 TinyWebWindow* WindowFromHwnd(HWND hwnd);
+TinyWebWindow* WindowOfView(const TinyWebViewDelegate* delegate);  /* null: the host embedded it */
+/* called each time a window of this layer moved, was resized, was minimised
+ * or was restored (not for a z-order change alone) */
+void SetWindowMovedHandler(void (*handler)(TinyWebView* view));
+/* a window's client area to w x h device px, the window at x, y */
+tiny_status MoveClientArea(TinyWebWindow* win, int x, int y, int w, int h);
 
 /* --- tiny_window_ui.cc: the native UI behind UiHooks and the delegate --- */
 HCURSOR CursorFor(int cursor_type);            /* blink WebCursorInfo::Type */

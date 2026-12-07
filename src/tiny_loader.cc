@@ -150,6 +150,27 @@ void RewriteInspectorHtml(std::string* data) {
   d.insert(head, inject);
 }
 
+/* The look of the built-in DevTools window can be adjusted without touching
+ * the front-end itself: when the folder inspector.html was read from also
+ * holds tiny_theme.js, it runs right after inspector.js - before the front-end
+ * builds its widgets - and overlays its own styles (tiny_theme.css next to
+ * it; tools/package.py ships both from tools/devtools_theme). No file, no
+ * change. */
+void InjectThemeScript(std::string* html, const std::wstring& front_dir) {
+  if (GetFileAttributesW((front_dir + L"\\tiny_theme.js").c_str()) ==
+      INVALID_FILE_ATTRIBUTES)
+    return;
+  /* after the inspector.js ELEMENT (not its opening tag: in between is where
+   * its own text would go) */
+  const size_t tag = html->find("src=\"inspector.js\"");
+  const size_t close =
+      tag == std::string::npos ? std::string::npos : html->find("</script>", tag);
+  const size_t end =
+      close == std::string::npos ? std::string::npos : html->find('>', close);
+  if (end == std::string::npos) return;
+  html->insert(end + 1, "<script src=\"tiny_theme.js\"></script>");
+}
+
 class LoaderTask;
 bool ReadResource(const GURL& url, std::string* data, std::string* mime);
 
@@ -318,6 +339,7 @@ bool ReadResource(const GURL& url, std::string* data, std::string* mime) {
     std::string rel = Unescape(url.path());
     while (!rel.empty() && rel[0] == '/') rel = rel.substr(1);
     if (rel.empty()) rel = "inspector.html";
+    std::wstring front_dir;  /* where the file was found: the theme sits there */
     if (rel.size() >= 17 &&
                rel.compare(rel.size() - 17, 17, "tiny_host_shim.js") == 0) {
       out = kHostShimJs;
@@ -331,24 +353,21 @@ bool ReadResource(const GURL& url, std::string* data, std::string* mime) {
        * This used to read the source tree only, so in a deployment without one
        * - the Node package, the kernel shipped inside an installer - the
        * built-in DevTools window never got past about:blank. */
-      ok = SlurpFileW(
-          base::FilePath::FromUTF8Unsafe(devtools::WebRootUtf8()).value() +
-              L"\\" + wrel,
-          &out);
-      if (!ok) {
-        /* RELEASE frontend (built by scripts/build_applications.py --debug 0):
-         * inspector.js inlines all autostart modules - the source-mode async
-         * module chain (which dropped a 41-XHR batch in our pump) is gone. */
-        ok = SlurpFileW(TreeBase() + L"\\out\\devtools_fe\\" + wrel, &out);
-      }
-      if (!ok) {
-        /* the source front-end: devtools.js (the embedder bridge, which
-         * RewriteInspectorHtml injects into inspector.html) and lazy resources
-         * not in the release build */
-        ok = SlurpFileW(TreeBase() +
-                            L"\\third_party\\WebKit\\Source\\devtools\\front_end\\" +
-                            wrel,
-                        &out);
+      const std::wstring front_dirs[3] = {
+          base::FilePath::FromUTF8Unsafe(devtools::WebRootUtf8()).value(),
+          /* RELEASE frontend (built by scripts/build_applications.py
+           * --debug 0): inspector.js inlines all autostart modules - the
+           * source-mode async module chain (which dropped a 41-XHR batch in
+           * our pump) is gone. */
+          TreeBase() + L"\\out\\devtools_fe",
+          /* the source front-end: devtools.js (the embedder bridge, which
+           * RewriteInspectorHtml injects into inspector.html) and lazy
+           * resources not in the release build */
+          TreeBase() +
+              L"\\third_party\\WebKit\\Source\\devtools\\front_end"};
+      for (int i = 0; i < 3 && !ok; ++i) {
+        ok = SlurpFileW(front_dirs[i] + L"\\" + wrel, &out);
+        if (ok) front_dir = front_dirs[i];
       }
       if (getenv("TINY_DEBUG_LOADER")) {
         fprintf(stderr, "[loader] devtools %s -> %s (%u bytes)\n", rel.c_str(),
@@ -357,8 +376,10 @@ bool ReadResource(const GURL& url, std::string* data, std::string* mime) {
       }
     }
     if (ok && rel.size() >= 14 &&
-        rel.compare(rel.size() - 14, 14, "inspector.html") == 0)
+        rel.compare(rel.size() - 14, 14, "inspector.html") == 0) {
       RewriteInspectorHtml(&out);
+      InjectThemeScript(&out, front_dir);
+    }
   } else if (url.SchemeIs("file")) {
     std::string path = Unescape(url.path());
     if (path.size() > 2 && path[0] == '/' && path[2] == ':' &&

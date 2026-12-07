@@ -803,3 +803,29 @@ E2E_TEST(rounded_corners) {
     CHECK(Pixel(&v, e.x + 97, e.y + 10) == 0xFF000000, "pill right-middle is painted");
   }
 }
+
+/* A CSS filter on a stacked element. Blink's FilterPainter asks the platform
+ * for compositorSupport()->createFilterOperations() before it records the
+ * filter; tiny has no compositor, so until patches/0044 the first painted
+ * filter was a null dereference. The DevTools front-end's tooltips carry a
+ * drop-shadow, so hovering a tab of the built-in DevTools window took the
+ * whole process down. */
+E2E_TEST(css_filter) {
+  View v(260, 120, 1.0, nullptr);
+  SetHtml(&v,
+      "<div style='position:absolute;left:20px;top:20px;width:60px;height:40px;background:#000;"
+      "-webkit-filter:drop-shadow(0 1px 2px rgba(0,0,0,0.6))'></div>"
+      "<div style='position:absolute;left:140px;top:20px;width:60px;height:60px;background:#f00;"
+      "-webkit-filter:blur(4px)'></div>");
+  Paint(&v);  /* the access violation was here */
+  CHECK(Pixel(&v, 50, 40) == 0xFF000000, "the drop-shadowed box is painted");
+  const unsigned below = Pixel(&v, 50, 61), away = Pixel(&v, 50, 75);
+  const unsigned r = (below >> 16) & 0xFF, g = (below >> 8) & 0xFF, b = below & 0xFF;
+  if (!(r == g && g == b && r < 0xE0)) Dump5x5(&v, 50, 61);
+  CHECK(r == g && g == b && r < 0xE0, "its drop shadow is painted on the row under the box");
+  CHECK(away == 0xFFFFFFFF, "and fades out further down");
+  const unsigned edge = Pixel(&v, 140, 50);
+  const unsigned er = (edge >> 16) & 0xFF, eg = (edge >> 8) & 0xFF, eb = edge & 0xFF;
+  CHECK(er > 0x80 && eg < 0xF8 && eg == eb, "the blurred box blends into the background at its edge");
+  CHECK(Pixel(&v, 170, 50) == 0xFFFF0000, "and is solid red inside");
+}
