@@ -12,6 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'src')
 DEMOS = os.path.join(ROOT, 'demos')
 DEST = os.path.join(ROOT, 'vendor', 'chromium-49.0.2623.112', 'tiny')
+THEME = os.path.join(ROOT, 'tools', 'devtools_theme')
+FRONTEND = os.path.join(ROOT, 'vendor', 'chromium-49.0.2623.112', 'out', 'devtools_fe')
 
 
 HEADER_EXTS = ('.h', '.hpp', '.hh', '.inc')
@@ -66,6 +68,29 @@ def touch_sources(path):
     return n
 
 
+def sync_theme():
+    """The built-in DevTools window wears its theme only when tiny_theme.js is
+    next to the inspector.html it loads (the kernel injects it when the file is
+    there). The front-end loaded from this tree is out/devtools_fe, built by
+    Chromium's own script, which knows nothing of the theme - so the test suite
+    (and anything else run from the tree) showed the front-end without it,
+    while packages got it from tools/package.py --devtools. Keep the two theme
+    files there too: what the tests load is then what ships."""
+    if not os.path.isdir(FRONTEND):
+        return 0
+    copied = 0
+    for name in ('tiny_theme.js', 'tiny_theme.css'):
+        src = os.path.join(THEME, name)
+        dst = os.path.join(FRONTEND, name)
+        if not os.path.exists(src):
+            continue
+        if os.path.exists(dst) and open(src, 'rb').read() == open(dst, 'rb').read():
+            continue
+        shutil.copyfile(src, dst)
+        copied += 1
+    return copied
+
+
 def main():
     if not os.path.isdir(SRC):
         print('no src/ dir', file=sys.stderr)
@@ -83,6 +108,10 @@ def main():
         print('synced demos/ -> tiny/demos/: %d copied, %d unchanged, %d removed' % (d, s, r))
     if _header_changed[0]:
         print('header changed: touched %d sources so ninja recompiles them' % touch_sources(DEST))
+    themed = sync_theme()
+    if os.path.isdir(FRONTEND):
+        print('theme -> out/devtools_fe: %d copied, %d already there' %
+              (themed, 2 - themed))
     return 0
 
 

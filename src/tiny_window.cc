@@ -850,6 +850,11 @@ extern "C" TINY_API void* tinyWebWindowGetHandle(TinyWebWindow* win) {
 extern "C" TINY_API tiny_status tinyWebWindowShow(TinyWebWindow* win, int show) {
   tiny_status s = CheckWin(win);
   if (s != TINY_OK) return s;
+  /* A headless runtime shows nothing, here as in tinyWebWindowCreate. This
+   * is the one other place a window of this layer gets shown, and the kernel
+   * goes through it for the DevTools window it opens: a test run in headless
+   * mode used to put that window on the desktop all the same. */
+  if (show && g_runtime && g_runtime->headless) return TINY_OK;
   ShowWindow(win->hwnd, show ? SW_SHOW : SW_HIDE);
   return TINY_OK;
 }

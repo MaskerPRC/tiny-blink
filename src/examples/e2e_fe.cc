@@ -609,6 +609,11 @@ E2E_TEST(devtools_window) {
   {
     HWND hwnd = FindDevToolsWindow();
     CHECK(hwnd != nullptr, "the DevTools window exists");
+    /* a headless run puts nothing on the desktop. It used to: the window is
+     * made by the layer that keeps windows hidden in headless mode, but the
+     * kernel shows it again through tinyWebWindowShow, which did not look */
+    CHECK(hwnd && !IsWindowVisible(hwnd),
+          "a headless run shows no window: none of it reaches the desktop");
     RECT client = {0, 0, 0, 0};
     if (hwnd) GetClientRect(hwnd, &client);
     const int cw = static_cast<int>(client.right), ch = static_cast<int>(client.bottom);
@@ -618,8 +623,12 @@ E2E_TEST(devtools_window) {
     CHECK(WindowTitle(hwnd).rfind(L"Developer Tools - http://e2e.local/app.html", 0) == 0,
           "the window is named after the page it shows");
     CHECK(JsBool(&fe, "!!window.__tinyZoomKeys"), "zoom keys are installed in the front-end");
-    CHECK(JsBool(&fe, "typeof window.__feTheme === 'undefined'"),
-          "the build's own front-end folder carries no tiny_theme.js: nothing runs on top of it");
+    /* What the tests load is what ships: the front-end of this tree
+     * (out\devtools_fe) wears the theme that packages get. It did not, and
+     * every DevTools window of a test run showed the front-end without it;
+     * this very check used to assert the opposite. */
+    CHECK(JsBool(&fe, "!!document.querySelector('[data-tiny-theme]')"),
+          "the front-end wears the theme, as the one that ships does");
     /* Ctrl + '+' twice from 125%: 150%, 175%; Ctrl + '-': back one; Ctrl + 0:
      * 100%, which is the scale everything else here is measured in */
     const unsigned key_down = 1, key_up = (1u << 30) | (1u << 31);
