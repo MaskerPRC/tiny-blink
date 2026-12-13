@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <windows.h>
 
 #include "../tiny.h"
@@ -74,7 +75,8 @@ static void OnCdpMessage(void* user, const char* utf8_json) {
   }
 }
 
-/* marker file: survive console-attach weirdness for diagnosis */
+/* marker file: survive console-attach weirdness for diagnosis (written to
+ * the working directory, like the other scratch files of this example) */
 static void Mark(const char* what) {
   FILE* f = fopen("hello_full_trace.txt", "a");
   if (!f) return;
@@ -219,8 +221,16 @@ int main(int argc, char** argv) {
           "</body></html>", mf);
     fclose(mf);
   }
-  tiny_status fu = tinyWebViewLoadURL(
-      view, "file:///./mini.html");
+  /* the page sits in the working directory: build its file:// URL from there
+   * (backslashes are not URL separators) */
+  std::string dir;
+  {
+    char cwd[MAX_PATH] = {0};
+    if (GetCurrentDirectoryA(MAX_PATH, cwd)) dir = cwd;
+  }
+  for (size_t i = 0; i < dir.size(); ++i)
+    if (dir[i] == '\\') dir[i] = '/';
+  tiny_status fu = tinyWebViewLoadURL(view, ("file:///" + dir + "/mini.html").c_str());
   for (int i = 0; i < 30; ++i) {
     tinyWebWindowPumpOnce();
     Sleep(15);
