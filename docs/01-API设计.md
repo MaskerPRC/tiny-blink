@@ -247,7 +247,7 @@ handler 里可以回头调 View；**例外** CDP 报文同步派发（调试器�
 同线程各用各的 isolate，互不干扰。M49 协议老：控制台走 `Console.messageAdded`（会话层再 emit 成
 `Runtime.consoleAPICalled`），没有 `Runtime.exceptionThrown`/`Target.*`/`/json/new`。
 
-**已知边界（如实记录）**：on_console/on_cursor/on_url 委托已声明未触发；tinyWebViewStop 返回 UNSUPPORTED；线程真身修复后 lazy 面板 XHR 丢包根因已除（按发起线程投递），MemoryCache 清理钩子待补。
+**已知边界（如实记录）**：tinyWebViewStop 返回 UNSUPPORTED；线程真身修复后 lazy 面板 XHR 丢包根因已除（按发起线程投递），MemoryCache 清理钩子待补。
 
 ## 八、nanoblink：精简变体（2026-11-30）
 
